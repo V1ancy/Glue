@@ -20,6 +20,7 @@ out_pin:right output
 
 @init
 eF = eS = 0;
+fF = 0; gr = 0;
 pL = pR = 0;
 dxL = dxR = dyL = dyR = 0;
 lL = lR = 0;
@@ -72,6 +73,11 @@ t = tone/100;
 lpf = t < 0.5 ? lg(800, lpf0, t*2) : lg(lpf0, 18000, (t - 0.5)*2);
 lpf = min(lpf, 0.45*srate);
 
+// Moitié haute de Glue (au-delà des pédales) :
+// release qui s'allonge avec la saturation (Level-Loc) et ratio au-delà de l'infini (Pop)
+relstretch = 10*hi;          // jusqu'à x11 quand ça sature fort
+inv = 0.6*hi*hi;             // pente ajoutée : >0 fait passer le ratio au-delà de l'infini
+
 // Glue : seuil, drive et crush autour du point mesuré
 thr   = thr0 - 40*g;
 drive = drive0*pow(2, 2*g);
@@ -94,27 +100,44 @@ makeup = max(-12 - thr, 0) * (1 - 1/ratio);
 tb = th(bias);
 norm = 1 - tb*tb;
 wet = mix/100;
-og = 10^((outdb + 7*m)/20);   // Bad Mood sort ~7 dB plus bas, on compense
+og = 10^(outdb/20);
+// compensation de niveau du signal traité (Bad Mood ~7 dB plus bas, haut de Glue)
+wg = 10^((7*m + (-2.2 + 12.7*m)*hi + (32 - 17.4*m)*hi*hi)/20);
 
 @sample
 inL = spl0; inR = spl1;
 
 // Détecteur en feedback (sortie précédente, stéréo lié)
 d = max(abs(pL), abs(pR));
-eF = d > eF ? att*eF + (1-att)*d : relF*eF + (1-relF)*d;
-eS = d > eS ? attS*eS + (1-attS)*d : relS*eS + (1-relS)*d;
+// release étiré quand ça sature (Glue > 50 seulement)
+relstretch > 0 ? (
+  st = 1 + relstretch*min(gr/20, 1);
+  rF = exp(-1/(relFms*st*0.001*srate));
+  rS = exp(-1/(relSms*st*0.001*srate));
+) : ( rF = relF; rS = relS; );
+eF = d > eF ? att*eF + (1-att)*d : rF*eF + (1-rF)*d;
+eS = d > eS ? attS*eS + (1-attS)*d : rS*eS + (1-rS)*d;
 e = max(eF, eS);
 ed = (1-rip)*e + rip*d;
 
 gr = gc(20*log10(ed + 0.000000001));
-gain = 10^((makeup - gr)/20);
+
+// Surcompression façon Pop : détecteur sur l'entrée (feedforward), seulement en haut de Glue
+gi = 0;
+inv > 0 ? (
+  di = max(abs(inL), abs(inR));
+  fF = di > fF ? att*fF + (1-att)*di : rF*fF + (1-rF)*di;
+  gi = inv*max(20*log10(fF + 0.000000001) - thr, 0);
+);
+gain = 10^((makeup - gr - gi)/20);
+ug = 10^(gi/20);   // le détecteur en feedback ne voit pas la surcompression
 
 // Drive inversé : plus on tasse, plus on pousse
 dr = drive*(1 + B*gr/6);
 
 vL = sat(inL*gain);
 vR = sat(inR*gain);
-pL = vL; pR = vR;
+pL = vL*ug; pR = vR*ug;
 
 // DC block puis passe-bas doux (la Glue assombrit sur les deux pédales)
 yL = vL - dxL + 0.995*dyL; dxL = vL; dyL = yL;
@@ -124,14 +147,15 @@ lR += lc*(yR - lR);
 
 // Crush qui respire avec la réduction de gain
 amt = min(gr/24, 1);
-q = 2^(bits - crush*amt - 1);
+q = 2^(max(bits - crush*amt, 3) - 1);
+sc = (1 - hi) + hi*dr*norm;   // en haut de Glue, crush relatif à la plage du saturateur
 div = 1 + floor(srmax*amt);
 hc <= 0 ? (
-  hvL = floor(lL*q + 0.5)/q;
-  hvR = floor(lR*q + 0.5)/q;
+  hvL = floor(lL*sc*q + 0.5)/(q*sc);
+  hvR = floor(lR*sc*q + 0.5)/(q*sc);
   hc = div;
 );
 hc -= 1;
 
-spl0 = og*(wet*hvL + (1-wet)*inL);
-spl1 = og*(wet*hvR + (1-wet)*inR);
+spl0 = og*(wet*wg*hvL + (1-wet)*inL);
+spl1 = og*(wet*wg*hvR + (1-wet)*inR);
