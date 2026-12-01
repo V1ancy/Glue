@@ -1,0 +1,137 @@
+desc:DVIANCE Glue
+//tags: compressor saturation lofi
+//author: DVIANCE
+// "Mauvais compresseur" inspiré de la Glue des pédales Chase Bliss.
+// Constantes ajustées par optimisation sur des extraits des deux pédales :
+// Mood 0 = Found (Lost + Found), Mood 100 = Bad Mood.
+// Glue 50 et Grit 50 = réglages mesurés ; au-delà on extrapole.
+
+slider1:glue=50<0,100,0.1>Glue
+slider2:grit=50<0,100,0.1>Grit
+slider3:mood=0<0,100,0.1>Mood (Found > Bad)
+slider4:mix=100<0,100,0.1>Mix (%)
+slider5:outdb=0<-24,12,0.1>Output (dB)
+slider6:tone=50<0,100,0.1>Tone
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+@init
+eF = eS = 0;
+pL = pR = 0;
+dxL = dxR = dyL = dyR = 0;
+lL = lR = 0;
+hc = 0; hvL = hvR = 0;
+
+function th(x) local(e2)
+(
+  x = min(max(x, -20), 20);
+  e2 = exp(2*x);
+  (e2 - 1)/(e2 + 1);
+);
+
+function lin(a, b, t) ( a + (b - a)*t; );
+function lg(a, b, t)  ( a*pow(b/a, t); );
+
+function gc(xdb) local(o)
+(
+  o = xdb - thr;
+  o < -knee*0.5 ? 0 :
+  o >  knee*0.5 ? o*(1 - 1/ratio) :
+  (1 - 1/ratio) * sqr(o + knee*0.5) / (2*knee);
+);
+
+function sat(v) ( (th(dr*v + bias) - tb) / (dr*norm); );
+
+@slider
+m = mood/100;
+g = glue/100 - 0.5;   // -0.5..+0.5 autour du point mesuré
+k = grit/100;         // 0.5 = point mesuré
+hi = max(g, 0)*2;     // 0..1 sur la moitié haute de Glue
+
+// Valeurs ajustées : Found -> Bad Mood
+attms  = lg(2.91,  0.131, m);
+attSms = lg(129.5, 90.4,  m);
+relFms = lg(254.4, 189.9, m);
+relSms = lg(840.2, 796.1, m);
+rip0   = lin(0.018, 0.763, m);
+thr0   = lin(-37.4, -36.1, m);
+ratio  = lin(28.7,  25.0,  m);
+knee   = lin(8.38,  8.44,  m);
+drive0 = lin(1.07,  7.54,  m);
+bias0  = lin(0.497, 0.23,  m);
+bits0  = lin(10.5,  7.92,  m);
+crush0 = lin(0.93,  6.98,  m);
+B      = lin(0.189, 0.533, m);
+lpf0   = lg(2506,   2524,  m);
+
+// Tone : 50 = passe-bas mesuré (~2,5 kHz), 0 = ~800 Hz, 100 = quasi ouvert (~18 kHz)
+t = tone/100;
+lpf = t < 0.5 ? lg(800, lpf0, t*2) : lg(lpf0, 18000, (t - 0.5)*2);
+lpf = min(lpf, 0.45*srate);
+
+// Glue : seuil, drive et crush autour du point mesuré
+thr   = thr0 - 40*g;
+drive = drive0*pow(2, 2*g);
+crush = crush0*(1 + hi);
+srmax = 10*hi*m*k;
+
+// Grit : ondulation du détecteur, asymétrie, résolution
+rip  = min(rip0*2*k + 0.05*(k - 0.5), 0.95);
+rip  = max(rip, 0);
+bias = min(bias0*2*k, 0.6);
+bits = bits0 - 6*(k - 0.5);
+
+att  = exp(-1/(attms*0.001*srate));
+attS = exp(-1/(attSms*0.001*srate));
+relF = exp(-1/(relFms*0.001*srate));
+relS = exp(-1/(relSms*0.001*srate));
+lc   = 1 - exp(-2*$pi*lpf/srate);
+
+makeup = max(-12 - thr, 0) * (1 - 1/ratio);
+tb = th(bias);
+norm = 1 - tb*tb;
+wet = mix/100;
+og = 10^((outdb + 7*m)/20);   // Bad Mood sort ~7 dB plus bas, on compense
+
+@sample
+inL = spl0; inR = spl1;
+
+// Détecteur en feedback (sortie précédente, stéréo lié)
+d = max(abs(pL), abs(pR));
+eF = d > eF ? att*eF + (1-att)*d : relF*eF + (1-relF)*d;
+eS = d > eS ? attS*eS + (1-attS)*d : relS*eS + (1-relS)*d;
+e = max(eF, eS);
+ed = (1-rip)*e + rip*d;
+
+gr = gc(20*log10(ed + 0.000000001));
+gain = 10^((makeup - gr)/20);
+
+// Drive inversé : plus on tasse, plus on pousse
+dr = drive*(1 + B*gr/6);
+
+vL = sat(inL*gain);
+vR = sat(inR*gain);
+pL = vL; pR = vR;
+
+// DC block puis passe-bas doux (la Glue assombrit sur les deux pédales)
+yL = vL - dxL + 0.995*dyL; dxL = vL; dyL = yL;
+yR = vR - dxR + 0.995*dyR; dxR = vR; dyR = yR;
+lL += lc*(yL - lL);
+lR += lc*(yR - lR);
+
+// Crush qui respire avec la réduction de gain
+amt = min(gr/24, 1);
+q = 2^(bits - crush*amt - 1);
+div = 1 + floor(srmax*amt);
+hc <= 0 ? (
+  hvL = floor(lL*q + 0.5)/q;
+  hvR = floor(lR*q + 0.5)/q;
+  hc = div;
+);
+hc -= 1;
+
+spl0 = og*(wet*hvL + (1-wet)*inL);
+spl1 = og*(wet*hvR + (1-wet)*inR);
