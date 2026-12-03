@@ -1,4 +1,4 @@
-// DVIANCE Glue — moteur DSP v3 (identique au JSFX DVIANCE_Glue.jsfx et à research/sim.py)
+// Glue — moteur DSP v3 (identique au JSFX Glue.jsfx et à research/sim.py)
 // Mood 0 = Clean (compresseur VCA propre), 50 = Found (Lost + Found), 100 = Bad Mood.
 // Condensateur façon Level-Loc : charge rapide, décharge lente en dB/s, ralentie quand il
 // sature et par une mémoire ; maintenue dans le silence (pas de souffle qui monte).

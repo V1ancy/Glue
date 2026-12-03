@@ -1,4 +1,4 @@
-# DVIANCE Glue v3 — simulation de référence (mêmes formules que le C++ et le JSFX)
+# Glue v3 — simulation de référence (mêmes formules que le C++ et le JSFX)
 # Mood 0 = Clean, 50 = Found (Lost + Found), 100 = Bad Mood.
 import numpy as np, math
 from numba import njit

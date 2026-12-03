@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(DVIANCE_Glue VERSION 0.1.0)
+project(Glue VERSION 0.1.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,13 +22,13 @@ if(APPLE)
     list(APPEND GLUE_FORMATS AU)
 endif()
 
-juce_add_plugin(DVIANCE_Glue
+juce_add_plugin(Glue
     COMPANY_NAME "DVIANCE"
     BUNDLE_ID "com.dviance.glue"
     PLUGIN_MANUFACTURER_CODE Dvnc
     PLUGIN_CODE Glu1
     FORMATS ${GLUE_FORMATS}
-    PRODUCT_NAME "DVIANCE Glue"
+    PRODUCT_NAME "Glue"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
@@ -36,17 +36,17 @@ juce_add_plugin(DVIANCE_Glue
     AU_MAIN_TYPE kAudioUnitType_Effect
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
-target_sources(DVIANCE_Glue PRIVATE
+target_sources(Glue PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
-target_compile_definitions(DVIANCE_Glue PUBLIC
+target_compile_definitions(Glue PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
-target_link_libraries(DVIANCE_Glue
+target_link_libraries(Glue
     PRIVATE
         juce::juce_audio_utils
         juce::juce_dsp
@@ -60,6 +60,6 @@ option(GLUE_SNAPSHOT "Construire l'outil de capture de l'UI" OFF)
 if(GLUE_SNAPSHOT)
     juce_add_console_app(GlueSnapshot PRODUCT_NAME "GlueSnapshot")
     target_sources(GlueSnapshot PRIVATE tests/snapshot.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp)
-    target_compile_definitions(GlueSnapshot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="DVIANCE Glue")
+    target_compile_definitions(GlueSnapshot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="Glue")
     target_link_libraries(GlueSnapshot PRIVATE juce::juce_audio_utils juce::juce_dsp)
 endif()

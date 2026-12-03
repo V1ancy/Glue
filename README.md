@@ -1,4 +1,4 @@
-# DVIANCE Glue
+# Glue
 
 Un « mauvais compresseur » inspiré de la Glue des pédales Chase Bliss Lost + Found et Bad Mood, dans l'esprit du Shure Level-Loc. Le cœur est un condensateur qui se charge vite et se vide lentement, en dB par seconde ; il se vide encore plus lentement quand il sature et selon ce qui a été joué dans les secondes précédentes. Le son plonge à chaque attaque puis remonte en respirant, avec une saturation asymétrique et une résolution qui baisse quand ça tasse.
 
@@ -8,13 +8,13 @@ Le réglage Mood va de Clean (0) à Bad Mood (100), en passant par Found (50, la
 
 ## Installation
 
-Le VST3 (et l'AU sur macOS) est compilé automatiquement par GitHub Actions à chaque push : onglet Actions, dernier build, puis télécharger le zip de ta plateforme dans les artefacts. Avec un tag `v*`, les zips sont aussi publiés dans les Releases. Copier `DVIANCE Glue.vst3` dans `C:\Program Files\Common Files\VST3` (Windows) ou `~/Library/Audio/Plug-Ins/VST3` (macOS). Sur macOS, le plugin n'est pas signé : il peut falloir lancer `xattr -dr com.apple.quarantine "DVIANCE Glue.vst3"`.
+Le VST3 (et l'AU sur macOS) est compilé automatiquement par GitHub Actions à chaque push : onglet Actions, dernier build, puis télécharger le zip de ta plateforme dans les artefacts. Avec un tag `v*`, les zips sont aussi publiés dans les Releases. Copier `Glue.vst3` dans `C:\Program Files\Common Files\VST3` (Windows) ou `~/Library/Audio/Plug-Ins/VST3` (macOS). Sur macOS, le plugin n'est pas signé : il peut falloir lancer `xattr -dr com.apple.quarantine "Glue.vst3"`.
 
-Pour la version JSFX, copier `DVIANCE_Glue.jsfx` dans le dossier `Effects` de REAPER (Options > Show REAPER resource path), puis rafraîchir la liste des FX. Les deux versions ont exactement le même son.
+Pour la version JSFX, copier `Glue.jsfx` dans le dossier `Effects` de REAPER (Options > Show REAPER resource path), puis rafraîchir la liste des FX. Les deux versions ont exactement le même son.
 
 ## Compiler soi-même
 
-`cmake -S . -B build && cmake --build build --config Release --target DVIANCE_Glue_VST3` (JUCE 8 est téléchargé automatiquement). `tests/dsp_test.cpp` traite un fichier brut pour comparer le moteur C++ à la simulation `research/sim.py`.
+`cmake -S . -B build && cmake --build build --config Release --target Glue_VST3` (JUCE 8 est téléchargé automatiquement). `tests/dsp_test.cpp` traite un fichier brut pour comparer le moteur C++ à la simulation `research/sim.py`.
 
 ## Réglages
 
