@@ -1,8 +1,9 @@
-// DVIANCE Glue — moteur DSP v2 "pompe" (identique au JSFX DVIANCE_Glue.jsfx)
+// DVIANCE Glue — moteur DSP v3 (identique au JSFX DVIANCE_Glue.jsfx et à research/sim.py)
+// Mood 0 = Clean (compresseur VCA propre), 50 = Found (Lost + Found), 100 = Bad Mood.
 // Condensateur façon Level-Loc : charge rapide, décharge lente en dB/s, ralentie quand il
-// sature et par une mémoire de quelques secondes. Physics : ressort sur l'enveloppe
-// (dépassement, oscillation). Sag : effondrement façon tube saturé quand on joue plus fort.
-// Suivi d'une saturation asymétrique, d'un passe-bas et d'un crush.
+// sature et par une mémoire ; maintenue dans le silence (pas de souffle qui monte).
+// Physics : ressort sur l'enveloppe. Sag : effondrement façon tube. Spread : détecteurs
+// gauche/droite indépendants et légèrement décalés. Limiteur de sortie discret.
 // Aucune dépendance JUCE : testable en ligne de commande.
 #pragma once
 #include <cmath>
@@ -16,7 +17,8 @@ class GlueDSP
 public:
     struct Params
     {
-        float glue = 50, grit = 50, mood = 0, tone = 50, mix = 100, outDb = 0, physics = 30, sag = 0;
+        float glue = 50, grit = 50, mood = 50, tone = 50, mix = 100, outDb = 0;
+        float physics = 30, sag = 0, spread = 70;
     };
 
     void prepare (double sampleRate)
@@ -28,173 +30,237 @@ public:
 
     void reset()
     {
-        cdb = -120; mem = 0; pL = pR = 0;
-        dxL = dxR = dyL = dyR = lL = lR = 0;
-        sy = 0; sv = 0; senv = -60; slong = -60; oenv = 0; sagd = 0;
+        for (int c = 0; c < 2; ++c)
+        {
+            cdb[c] = -120; mem[c] = 0; sy[c] = 0; sv[c] = 0; p[c] = 0;
+            dx[c] = 0; dy[c] = 0; lp[c] = 0; pwI[c] = 0;
+        }
+        senv = -60; slong = -60; oenv = 0; genv = -120; lenv = 0; lrms = 0;
         grMeter = 0;
     }
 
-    void setParams (const Params& p)
+    void setParams (const Params& prm)
     {
-        current = p;
-        // Valeurs ajustées sur les pédales : Found (Lost + Found) -> Bad Mood
+        current = prm;
         static const double QF[14] = { -31.483, 0.658, 2.018, 36.168, 0.061, 0.316, 3.019, 0.293, 1.208, 0.023, 11.473, 0.53, 2121.074, 1.536 };
         static const double QB[14] = { -12.63, 0.979, 5.657, 55.117, 2.171, 1.504, 4.9, 0.454, 11.043, 0.009, 7.999, 5.355, 2259.905, 39.953 };
-        // Compensation de volume (dB), mood {0,50,100} x glue {0,25,50,75,100}
-        static const double CT[3][5] = { { 2.1, 7.0, 12.5, 19.9, 27.9 }, { -6.8, -3.7, 1.3, 5.9, 11.5 }, { 1.1, 3.3, 5.0, 8.0, 10.2 } };
+        // compensation de volume (dB) : mood {0,25,50,75,100} x glue {0,25,50,75,100}
+        static const double CT[5][5] = { { 2.4, 6.6, 17.7, 19.2, 30.0 }, { 2.2, 6.3, 22.6, 17.7, 30.0 },
+                                         { 3.0, 7.0, 11.1, 18.4, 27.0 }, { 1.8, 0.5, 1.1, 5.5, 10.6 },
+                                         { 1.8, -0.8, 5.1, 8.0, 10.2 } };
 
-        const double m = p.mood / 100.0;
-        const double g = p.glue / 100.0 - 0.5;
-        const double k = p.grit / 100.0;
-        hi = std::max (g, 0.0) * 2.0;
+        const double glue = prm.glue, mood = prm.mood;
+        const double c = std::max (0.0, 1 - mood / 50);
+        const double m = std::max (0.0, (mood - 50) / 50);
+        const double g = glue / 100 - 0.5, k = prm.grit / 100.0, hi = std::max (g, 0.0) * 2;
+        const double gf = std::pow (std::min (glue / 50, 1.0), 2.5);
 
-        auto lin = [m] (int i) { return QF[i] + (QB[i] - QF[i]) * m; };
-        auto lg  = [m] (int i) { return QF[i] * std::pow (QB[i] / QF[i], m); };
+        auto L = [m] (int i) { return QF[i] + (QB[i] - QF[i]) * m; };
+        auto G = [m] (int i) { return QF[i] * std::pow (QB[i] / QF[i], m); };
+        auto lerp = [] (double a, double b, double t) { return a + (b - a) * t; };
+        auto lerpl = [] (double a, double b, double t) { return a * std::pow (b / a, t); };
 
-        const double thr0 = lin (0), slope0 = lin (1), attms = lg (2), rel0 = lg (3);
-        const double sat0 = lin (4), mem0 = lin (5), mems = lg (6), rip0 = lin (7);
-        const double drive0 = lg (8), bias0 = lin (9), bits0 = lin (10), crush0 = lin (11);
-        const double lpf0 = lg (12);
-        makeup = lin (13);
+        // chemin Glue (Found/Bad)
+        const double thrG = L (0) - 40 * std::min (g, 0.0) - 10 * hi;
+        const double slG = L (1) + (1.2 - L (1)) * hi;
+        const double attG = G (2), relG = G (3) * (1 + hi);
+        const double satG = L (4) * (1 - hi) + 0.5 * hi, memG = L (5) * (1 - hi) + 0.5 * hi, memsG = G (6);
+        const double ripG = std::clamp (L (7) * 2 * k, 0.0, 0.9) * gf;
+        const double drG = (1 + (G (8) - 1) * gf) * std::pow (2.0, 1.5 * std::max (g, 0.0));
+        const double biasG = std::min (std::max (L (9), 0.03) * 4 * k, 0.6) * gf;
+        const double bitsG = 16 - (16 - (L (10) - 6 * (k - 0.5))) * gf;
+        const double crG = L (11) * gf * (1 + 0.5 * hi);
+        const double lpG = G (12), mkG = L (13) * gf;
 
-        const double t = p.tone / 100.0;
-        double lpf = t < 0.5 ? lpf0 * std::pow (800.0 / lpf0, 1 - 2 * t)
-                             : lpf0 * std::pow (18000.0 / lpf0, 2 * t - 1);
+        // chemin Clean (VCA). Glue = Dynamics : 0 -> 1:1, 25 -> 2:1, 50 -> limiteur feedback,
+        // 75 -> feedforward, au-delà -> sag (les sons forts disparaissent)
+        const double dyn = glue / 100, lo = std::min (dyn * 2, 1.0);
+        const double ffm = std::clamp ((glue - 50) / 25, 0.0, 1.0), sgc = std::max ((glue - 75) / 25, 0.0);
+        const double ripC = 1 - ffm;
+        const double slC = (ffm <= 0 ? 9 * std::pow (lo, 3.2) : 1 / (1 - ripC + ripC / 9)) + 3 * std::pow (sgc, 1.5);
+        const double thrC = -10 - 20 * lo;
+
+        thr = lerp (thrG, thrC, c);
+        slope = lerp (slG, slC, c);
+        const double attms = lerpl (attG, 1.0, c);
+        const double rel = lerpl (relG, 30.0, c);
+        satk = lerp (satG, 0.0, c);
+        memk = lerp (memG, 0.0, c);
+        const double mems = lerpl (memsG, 1.0, c);
+        rip = lerp (ripG, ripC, c);
+        drive = lerpl (drG, 0.3, c);
+        bias = lerp (biasG, 0.0, c);
+        bits = lerp (bitsG, 24.0, c);
+        crush = lerp (crG, 0.0, c);
+        const double lpf0 = lerpl (lpG, 18000.0, c);
+        makeup = lerp (mkG, 0.0, c);
+        hiE = hi * (1 - c);
+
+        const double t = prm.tone / 100.0;
+        double lpf = t < 0.5 ? lpf0 * std::pow (800.0 / lpf0, 1 - 2 * t) : lpf0 * std::pow (18000.0 / lpf0, 2 * t - 1);
         lpf = std::min (lpf, 0.45 * sr);
 
-        thr   = thr0 - 40 * std::min (g, 0.0) - 10 * hi;
-        slope = slope0 + (1.2 - slope0) * hi;
-        rel   = rel0 * (1 + hi);
-        satk  = sat0 * (1 - hi) + 0.5 * hi;
-        memk  = mem0 * (1 - hi) + 0.5 * hi;
-        drive = drive0 * std::pow (2.0, 1.5 * g);
-        crush = crush0 * (1 + hi);
-        rip   = std::clamp (rip0 * 2 * k, 0.0, 0.9);
-        bias  = std::min (std::max (bias0, 0.03) * 4 * k, 0.6);
-        bits  = bits0 - 6 * (k - 0.5);
-
-        att  = 1 - std::exp (-1 / (attms * 0.001 * sr));
-        memc = 1 - std::exp (-1 / (mems * sr));
-        lc   = 1 - std::exp (-2 * 3.14159265358979323846 * lpf / sr);
-        ph = p.physics / 100.0;
-        sg = p.sag / 100.0;
-        w  = 2 * 3.14159265358979323846 * (2 + 6 * ph);
+        ph = prm.physics / 100.0 * (1 - c * ripC);   // pas de ressort dans la boucle feedback de Clean
+        sg = prm.sag / 100.0;
+        sp = prm.spread / 100.0;
+        const double sfreq = 2 + 6 * ph;
         zeta = 1 - 0.92 * ph;
-        sa  = 1 - std::exp (-1 / (0.02 * sr));
-        srl = 1 - std::exp (-1 / (0.25 * sr));
-        slc = 1 - std::exp (-1 / (3.0 * sr));
-        oa  = 1 - std::exp (-1 / (0.005 * sr));
-        orl = 1 - std::exp (-1 / (0.08 * sr));
-
-        tb = std::tanh (bias);
-        nrm = 1 - tb * tb;
+        crest = lerp (18.0, 9.0, c);
+        dts = 1.0 * c;
+        tauC = 0.25 * c;   // release exponentiel en Clean
 
         // compensation bilinéaire
-        const double mi = std::min (p.mood / 50.0, 1.999), gi = std::min (p.glue / 25.0, 3.999);
-        const int i = (int) mi, j = (int) gi;
-        const double fm = mi - i, fg = gi - j;
-        const double a = CT[i][j] + (CT[i][j + 1] - CT[i][j]) * fg;
-        const double b = CT[i + 1][j] + (CT[i + 1][j + 1] - CT[i + 1][j]) * fg;
-        wg = std::pow (10.0, (a + (b - a) * fm) / 20.0);
+        {
+            const double mi = std::min (mood / 25, 3.999), gi = std::min (glue / 25, 3.999);
+            const int i = (int) mi, j = (int) gi;
+            const double fm = mi - i, fg = gi - j;
+            const double a = CT[i][j] + (CT[i][j + 1] - CT[i][j]) * fg;
+            const double b = CT[i + 1][j] + (CT[i + 1][j + 1] - CT[i + 1][j]) * fg;
+            wg = std::pow (10.0, (a + (b - a) * fm) / 20);
+        }
 
-        wet = p.mix / 100.0;
-        og = std::pow (10.0, p.outDb / 20.0);
+        const double PI = 3.14159265358979323846;
+        memc = 1 - std::exp (-1 / (mems * sr));
+        lc = 1 - std::exp (-2 * PI * lpf / sr);
+        tb = std::tanh (bias);
+        nrm = 1 - tb * tb;
+        sa = 1 - std::exp (-1 / (0.02 * sr));
+        srl = 1 - std::exp (-1 / (0.25 * sr));
+        slc = 1 - std::exp (-1 / (3.0 * sr));
+        oa = 1 - std::exp (-1 / (0.005 * sr));
+        orl = 1 - std::exp (-1 / (0.08 * sr));
+        ga = 1 - std::exp (-1 / (0.001 * sr));
+        grl = 1 - std::exp (-1 / (0.08 * sr));
+        la = 1 - std::exp (-1 / (0.0002 * sr));
+        lrl = 1 - std::exp (-1 / (0.06 * sr));
+        lrm = 1 - std::exp (-1 / (0.3 * sr));
+        dk = dts > 0 ? 1 - std::exp (-1 / (dts * 1e-3 * sr)) : 1.0;
+
+        const double fa[2] = { 1 - 0.1 * sp, 1 + 0.1 * sp };
+        const double fr[2] = { 1 + 0.15 * sp, 1 - 0.15 * sp };
+        const double fw[2] = { 1 + 0.12 * sp, 1 - 0.12 * sp };
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            att[ch] = 1 - std::exp (-1 / (attms * fa[ch] * 1e-3 * sr));
+            rl[ch] = rel * fr[ch];
+            w[ch] = 2 * PI * sfreq * fw[ch];
+        }
+
+        wet = prm.mix / 100.0;
+        og = std::pow (10.0, prm.outDb / 20.0);
     }
 
     inline void processSample (float& l, float& r)
     {
-        const double inL = l, inR = r;
-
-        // Détecteur : surtout l'entrée (pompe), un peu la sortie (grain)
-        const double idb = 20 * std::log10 (std::max (std::abs (inL), std::abs (inR)) + 1e-9);
-        const double odb = 20 * std::log10 (std::max (std::abs (pL), std::abs (pR)) + 1e-9) + makeup;
-        const double xdb = (1 - rip) * idb + rip * odb;
-
-        // Condensateur : charge rapide, décharge en dB/s, ralentie par la saturation et la mémoire
-        if (xdb > cdb)
-            cdb += (xdb - cdb) * att;
-        else
+        const double x[2] = { l, r };
+        double idbc[2], odbc[2], v[2], ge[2];
+        const double off = dts > 0 ? 3.0 : 0.0;
+        for (int c = 0; c < 2; ++c)
         {
-            const double over = std::max (cdb - thr, 0.0);
-            const double rate = rel / ((1 + satk * over / 10) * (1 + memk * mem));
-            cdb = std::max (cdb - rate / sr, xdb);
+            pwI[c] += dk * (x[c] * x[c] - pwI[c]);
+            idbc[c] = 10 * std::log10 (pwI[c] + 1e-18) + off;
+            odbc[c] = 20 * std::log10 (std::abs (p[c]) + 1e-9) + makeup;
         }
-        const double gr = std::max (cdb - thr, 0.0) * slope;
-        mem += memc * (std::min (gr / 20, 1.0) - mem);
+        const double idb = std::max (idbc[0], idbc[1]), odb = std::max (odbc[0], odbc[1]);
 
-        // Sag : quand on joue plus fort que la moyenne récente, le gain s'effondre
+        // Sag (commun)
         const double sidb = std::max (idb, -60.0);
         senv += (sidb - senv) * (sidb > senv ? sa : srl);
         slong += slc * (sidb - slong);
-        sagd = sg * std::clamp ((senv - slong) / 12 + 0.3, 0.0, 1.0);
-        const double tgt = gr - 20 * std::log10 (1 - 0.6 * sagd);
+        const double sagd = sg * std::clamp ((senv - slong) / 12 + 0.3, 0.0, 1.0);
+        const double sagdb = -20 * std::log10 (1 - 0.6 * sagd);
 
-        // Physics : ressort sur l'enveloppe (dépassement + oscillation)
-        double ge;
-        if (ph > 0)
+        // enveloppe pour le maintien dans le silence
+        genv += (idb - genv) * (idb > genv ? ga : grl);
+        const double hold = std::clamp ((genv - hthr) / 10, 0.0, 1.0);
+
+        for (int c = 0; c < 2; ++c)
         {
-            const double acc = w * w * (tgt - sy) - 2 * zeta * w * sv;
-            sv += acc / sr;
-            sy += sv / sr;
-            ge = std::max (sy, -6.0);
+            const double xi = (1 - sp) * idb + sp * idbc[c];
+            const double xo = (1 - sp) * odb + sp * odbc[c];
+            const double xdb = (1 - rip) * xi + rip * xo;
+            if (xdb > cdb[c])
+                cdb[c] += (xdb - cdb[c]) * att[c];
+            else
+            {
+                const double over = std::max (cdb[c] - thr, 0.0);
+                double rate = rl[c] / ((1 + satk * over / 10) * (1 + memk * mem[c]));
+                if (tauC > 0) rate += over / tauC;
+                rate *= hold;
+                cdb[c] = std::max (cdb[c] - rate / sr, xdb);
+            }
+            const double gr = std::min (std::max (cdb[c] - thr, 0.0) * slope, 60.0);
+            mem[c] += memc * (std::min (gr / 20, 1.0) - mem[c]);
+            const double tgt = gr + sagdb;
+            double g2;
+            if (ph > 0)
+            {
+                const double acc = w[c] * w[c] * (tgt - sy[c]) - 2 * zeta * w[c] * sv[c];
+                sv[c] += acc / sr;
+                sy[c] += sv[c] / sr;
+                g2 = std::max (sy[c], -6.0);
+            }
+            else
+            {
+                sy[c] = tgt; sv[c] = 0; g2 = tgt;
+            }
+            ge[c] = g2;
+            const double gain = std::pow (10.0, (makeup - ge[c]) / 20);
+            const double xx = std::clamp (drive * x[c] * gain + bias, -20.0, 20.0);
+            v[c] = (std::tanh (xx) - tb) / (drive * nrm);
+            p[c] = v[c];
         }
-        else
-        {
-            sy = tgt; sv = 0; ge = tgt;
-        }
+        const double gmax = std::max (ge[0], ge[1]);
 
-        const double gain = std::pow (10.0, (makeup - ge) / 20);
-        double vL = sat (inL * gain);
-        double vR = sat (inR * gain);
-        pL = vL; pR = vR;
-
-        // Sag : le signal s'essouffle (zone morte relative au niveau)
         if (sg > 0)
         {
-            const double ov = std::max (std::abs (vL), std::abs (vR));
+            const double ov = std::max (std::abs (v[0]), std::abs (v[1]));
             oenv += (ov - oenv) * (ov > oenv ? oa : orl);
             const double dz = 0.3 * sagd * oenv;
-            vL = std::copysign (std::max (std::abs (vL) - dz, 0.0), vL);
-            vR = std::copysign (std::max (std::abs (vR) - dz, 0.0), vR);
+            for (int c = 0; c < 2; ++c)
+                v[c] = std::copysign (std::max (std::abs (v[c]) - dz, 0.0), v[c]);
         }
 
-        // DC block + passe-bas
-        const double yL = vL - dxL + 0.995 * dyL; dxL = vL; dyL = yL;
-        const double yR = vR - dxR + 0.995 * dyR; dxR = vR; dyR = yR;
-        lL += lc * (yL - lL);
-        lR += lc * (yR - lR);
+        const double q = std::pow (2.0, std::max (bits - crush * std::min (gmax / 24, 1.0), 3.0) - 1);
+        const double sc = (1 - hiE) + hiE * drive * nrm;
+        double o[2];
+        for (int c = 0; c < 2; ++c)
+        {
+            const double a = v[c] - dx[c] + 0.995 * dy[c];
+            dx[c] = v[c]; dy[c] = a;
+            lp[c] += lc * (a - lp[c]);
+            o[c] = wg * std::floor (lp[c] * sc * q + 0.5) / (q * sc);
+        }
 
-        // Crush qui respire avec la réduction de gain
-        const double q = std::pow (2.0, std::max (bits - crush * std::min (gr / 24, 1.0), 3.0) - 1);
-        const double sc = (1 - hi) + hi * drive * nrm;
-        const double hvL = std::floor (lL * sc * q + 0.5) / (q * sc);
-        const double hvR = std::floor (lR * sc * q + 0.5) / (q * sc);
+        // Limiteur de sortie : plafond = niveau moyen + crest, jamais au-dessus de -0.5 dBFS
+        const double pk = std::max (std::abs (o[0]), std::abs (o[1]));
+        lrms += lrm * (pk * pk - lrms);
+        const double ceil = std::max (std::min (std::sqrt (lrms) * std::pow (10.0, crest / 20), 0.94406087628), 1e-6);
+        const double need = pk / ceil;
+        lenv += (need - lenv) * (need > lenv ? la : lrl);
+        const double lg = lenv > 1 ? 1 / lenv : 1.0;
 
-        l = (float) (og * (wet * wg * hvL + (1 - wet) * inL));
-        r = (float) (og * (wet * wg * hvR + (1 - wet) * inR));
-        grMeter = std::max (ge, 0.0);
+        l = (float) (og * (wet * o[0] * lg + (1 - wet) * x[0]));
+        r = (float) (og * (wet * o[1] * lg + (1 - wet) * x[1]));
+        grMeter = std::max (gmax, 0.0);
     }
 
     double getGainReductionDb() const { return grMeter; }
 
 private:
-    double sat (double v) const
-    {
-        const double x = std::clamp (drive * v + bias, -20.0, 20.0);
-        return (std::tanh (x) - tb) / (drive * nrm);
-    }
-
     double sr = 44100;
     Params current;
+    static constexpr double hthr = -62.0;
 
-    double thr = -30, slope = 1, rel = 36, satk = 0, memk = 0, att = 0, memc = 0, lc = 1;
-    double rip = 0, drive = 1, bias = 0, bits = 12, crush = 0, makeup = 0, tb = 0, nrm = 1;
-    double hi = 0, wg = 1, wet = 1, og = 1;
-    double ph = 0.3, sg = 0, w = 1, zeta = 1, sa = 0, srl = 0, slc = 0, oa = 0, orl = 0;
+    double thr = -30, slope = 1, satk = 0, memk = 0, rip = 0, drive = 1, bias = 0, bits = 16, crush = 0;
+    double makeup = 0, hiE = 0, ph = 0.3, sg = 0, sp = 0.7, zeta = 1, crest = 18, dts = 0, tauC = 0, wg = 1;
+    double memc = 0, lc = 1, tb = 0, nrm = 1, sa = 0, srl = 0, slc = 0, oa = 0, orl = 0, ga = 0, grl = 0;
+    double la = 0, lrl = 0, lrm = 0, dk = 1, wet = 1, og = 1;
+    double att[2] {}, rl[2] {}, w[2] {};
 
-    double cdb = -120, mem = 0, pL = 0, pR = 0;
-    double dxL = 0, dxR = 0, dyL = 0, dyR = 0, lL = 0, lR = 0;
-    double sy = 0, sv = 0, senv = -60, slong = -60, oenv = 0, sagd = 0;
+    double cdb[2] { -120, -120 }, mem[2] {}, sy[2] {}, sv[2] {}, p[2] {};
+    double dx[2] {}, dy[2] {}, lp[2] {}, pwI[2] {};
+    double senv = -60, slong = -60, oenv = 0, genv = -120, lenv = 0, lrms = 0;
     double grMeter = 0;
 };
 

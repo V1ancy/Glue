@@ -12,6 +12,17 @@ namespace
     const juce::Colour foundAccent { 0xffeeeeee };
     const juce::Colour badAccent   { 0xfff2d03b };
 
+    const juce::Colour cleanBody   { 0xffe9e3d5 };
+    const juce::Colour cleanStripe { 0xffd3cbb8 };
+    const juce::Colour cleanSun    { 0xff3a6fd0 };
+    const juce::Colour cleanAccent { 0xff2f5fb8 };
+
+    // Mood 0 = Clean, 0.5 = Found, 1 = Bad Mood
+    juce::Colour tri (juce::Colour c, juce::Colour f, juce::Colour b, float m)
+    {
+        return m < 0.5f ? c.interpolatedWith (f, m * 2.0f) : f.interpolatedWith (b, (m - 0.5f) * 2.0f);
+    }
+
     juce::Font labelFont (float size, bool bold)
     {
         auto opts = juce::FontOptions (size).withKerningFactor (0.12f);
@@ -73,10 +84,10 @@ void PedalLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w,
 //==============================================================================
 GlueEditor::GlueEditor (GlueProcessor& p) : AudioProcessorEditor (&p), proc (p)
 {
-    const char* ids[]   = { "glue", "grit", "mood", "sag", "tone", "physics", "mix", "output" };
-    const char* names[] = { "GLUE", "GRIT", "MOOD", "SAG", "TONE", "PHYSICS", "MIX", "OUTPUT" };
-    const char* subs[]  = { "SQUASH", "GRAIN", "FOUND > BAD", "COLLAPSE", "DARKNESS", "SPRING", "BLEND", "LEVEL" };
-    const double defaults[] = { 50, 50, 0, 0, 50, 30, 100, 0 };
+    const char* ids[]   = { "glue", "grit", "mood", "sag", "tone", "physics", "mix", "output", "spread" };
+    const char* names[] = { "GLUE", "GRIT", "MOOD", "SAG", "TONE", "PHYSICS", "MIX", "OUTPUT", "SPREAD" };
+    const char* subs[]  = { "SQUASH", "GRAIN", "CLEAN > BAD", "COLLAPSE", "DARKNESS", "SPRING", "BLEND", "LEVEL", "L / R" };
+    const double defaults[] = { 50, 50, 50, 0, 50, 30, 100, 0, 70 };
 
     for (size_t i = 0; i < knobs.size(); ++i)
     {
@@ -124,6 +135,10 @@ void GlueEditor::resized()
                                                 .withCentre ({ cx, rows[row] + kSize * 0.5f })
                                                 .toNearestInt());
     }
+    // petit bouton Spread, à droite au-dessus du soleil
+    knobs[8].slider.setBounds (juce::Rectangle<float> (46.0f, 46.0f)
+                                   .withCentre ({ body.getRight() - 44.0f, body.getY() + 300.0f })
+                                   .toNearestInt());
 
     sun = juce::Rectangle<float> (230.0f, 230.0f).withCentre ({ body.getCentreX(), body.getBottom() - 150.0f });
     led = juce::Rectangle<float> (12.0f, 12.0f).withCentre ({ body.getCentreX(), body.getY() + 286.0f });
@@ -138,9 +153,9 @@ void GlueEditor::rebuildTexture()
     juce::Graphics g (texture);
     g.addTransform (juce::AffineTransform::scale (scale));
 
-    const auto bodyCol = foundBody.interpolatedWith (badBody, m);
-    const auto stripeCol = foundStripe.interpolatedWith (badStripe, m);
-    const auto sunCol = foundSun.interpolatedWith (badSun, m);
+    const auto bodyCol = tri (cleanBody, foundBody, badBody, m);
+    const auto stripeCol = tri (cleanStripe, foundStripe, badStripe, m);
+    const auto sunCol = tri (cleanSun, foundSun, badSun, m);
 
     // boîtier
     juce::Path shape;
@@ -154,7 +169,7 @@ void GlueEditor::rebuildTexture()
     g.saveState();
     g.reduceClipRegion (shape);
     g.setColour (stripeCol.withAlpha (0.55f));
-    const float amp = 1.5f + 3.0f * m;
+    const float amp = 1.5f + 3.0f * juce::jmax (0.0f, m * 2.0f - 1.0f);
     for (float y = body.getY() - 10.0f; y < body.getBottom() + 10.0f; y += 3.2f)
     {
         juce::Path line;
@@ -183,7 +198,7 @@ void GlueEditor::rebuildTexture()
         bool first = true;
         for (float x = sun.getX(); x <= sun.getRight(); x += 2.5f)
         {
-            const float yy = y + (2.0f + 4.0f * m) * std::sin (x * 0.09f + ph);
+            const float yy = y + (2.0f + 4.0f * juce::jmax (0.0f, m * 2.0f - 1.0f)) * std::sin (x * 0.09f + ph);
             if (first) line.startNewSubPath (x, yy); else line.lineTo (x, yy);
             first = false;
         }
@@ -215,7 +230,8 @@ void GlueEditor::paint (juce::Graphics& g)
         rebuildTexture();
     g.drawImage (texture, getLocalBounds().toFloat());
 
-    const auto accent = foundAccent.interpolatedWith (badAccent, m);
+    const auto accent = tri (cleanAccent, foundAccent, badAccent, m);
+    const auto ink = juce::Colours::black.interpolatedWith (juce::Colours::white, juce::jlimit (0.0f, 1.0f, m * 2.0f));
     if (lnf.accent != accent)
     {
         lnf.accent = accent;
@@ -226,18 +242,19 @@ void GlueEditor::paint (juce::Graphics& g)
     for (auto& k : knobs)
     {
         auto b = k.slider.getBounds().toFloat();
-        auto labelArea = juce::Rectangle<float> (b.getCentreX() - 55.0f, b.getBottom() + 2.0f, 110.0f, 16.0f);
-        g.setColour (juce::Colours::white.withAlpha (0.92f));
-        g.setFont (labelFont (12.5f, true));
+        const bool small = b.getWidth() < 60.0f;
+        auto labelArea = juce::Rectangle<float> (b.getCentreX() - 55.0f, b.getBottom() + (small ? 0.0f : 2.0f), 110.0f, 16.0f);
+        g.setColour (ink.withAlpha (0.92f));
+        g.setFont (labelFont (small ? 10.0f : 12.5f, true));
         g.drawText (k.name, labelArea, juce::Justification::centred);
 
         juce::String sub = k.sub;
         if (k.slider.isMouseButtonDown() || k.slider.isMouseOver())
             sub = k.name == "OUTPUT" ? juce::String (k.slider.getValue(), 1) + " dB"
                                      : juce::String (juce::roundToInt (k.slider.getValue()));
-        g.setColour (juce::Colours::white.withAlpha (0.6f));
-        g.setFont (labelFont (8.5f, false));
-        g.drawText (sub, labelArea.translated (0.0f, 13.0f), juce::Justification::centred);
+        g.setColour (ink.withAlpha (0.6f));
+        g.setFont (labelFont (small ? 7.5f : 8.5f, false));
+        g.drawText (sub, labelArea.translated (0.0f, small ? 11.0f : 13.0f), juce::Justification::centred);
     }
 
     // LED de réduction de gain
@@ -256,7 +273,7 @@ void GlueEditor::paint (juce::Graphics& g)
     g.setColour (juce::Colours::white.withAlpha (0.95f));
     g.setFont (labelFont (54.0f, true));
     g.drawText ("GLUE", sun.withSizeKeepingCentre (body.getWidth(), 60.0f), juce::Justification::centred);
-    g.setColour (juce::Colours::white.withAlpha (0.75f));
+    g.setColour (ink.withAlpha (0.75f));
     g.setFont (labelFont (11.0f, true));
     g.drawText ("DVIANCE", juce::Rectangle<float> (body.getX(), body.getBottom() - 28.0f, body.getWidth(), 16.0f),
                 juce::Justification::centred);

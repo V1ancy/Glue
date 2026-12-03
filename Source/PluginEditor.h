@@ -33,7 +33,7 @@ private:
 
     GlueProcessor& proc;
     PedalLookAndFeel lnf;
-    std::array<Knob, 8> knobs;
+    std::array<Knob, 9> knobs;
     juce::Image texture;
     float textureMood = -1.0f;
     float ledLevel = 0.0f;

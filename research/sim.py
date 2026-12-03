@@ -1,76 +1,137 @@
-# Copie Python du JSFX v2 (moteur "pompe"), mêmes formules
+# DVIANCE Glue v3 — simulation de référence (mêmes formules que le C++ et le JSFX)
+# Mood 0 = Clean, 50 = Found (Lost + Found), 100 = Bad Mood.
 import numpy as np, math
 from numba import njit
-CT=[[2.1, 7.0, 12.5, 19.9, 27.9], [-6.8, -3.7, 1.3, 5.9, 11.5], [1.1, 3.3, 5.0, 8.0, 10.2]]
-def comp_db(mood,glue):
-    mi=min(mood/50,1.999); i=int(mi); fm=mi-i
+
+QF=[-31.483,0.658,2.018,36.168,0.061,0.316,3.019,0.293,1.208,0.023,11.473,0.53,2121.074,1.536]
+QB=[-12.63,0.979,5.657,55.117,2.171,1.504,4.9,0.454,11.043,0.009,7.999,5.355,2259.905,39.953]
+MOODS=[0,25,50,75,100]; GLUES=[0,25,50,75,100]
+CT=[[2.4,6.6,17.7,19.2,30.0],[2.2,6.3,22.6,17.7,30.0],[3.0,7.0,11.1,18.4,27.0],[1.8,0.5,1.1,5.5,10.6],[1.8,-0.8,5.1,8.0,10.2]]  # compensation (dB), plafonnée à 30
+
+def comp_db(mood,glue,CT=None):
+    CT=CT if CT is not None else globals()['CT']
+    mi=min(mood/25,3.999); i=int(mi); fm=mi-i
     gi=min(glue/25,3.999); j=int(gi); fg=gi-j
     a=CT[i][j]+(CT[i][j+1]-CT[i][j])*fg; b=CT[i+1][j]+(CT[i+1][j+1]-CT[i+1][j])*fg
     return a+(b-a)*fm
-QF=[-31.483,0.658,2.018,36.168,0.061,0.316,3.019,0.293,1.208,0.023,11.473,0.53,2121.074,1.536]
-QB=[-12.63,0.979,5.657,55.117,2.171,1.504,4.9,0.454,11.043,0.009,7.999,5.355,2259.905,39.953]
-def params(glue=50,grit=50,mood=0,tone=50,sr=44100,comp=None,physics=30,sag=0):
-    m=mood/100; g=glue/100-0.5; k=grit/100; hi=max(g,0)*2
-    lin=lambda i:QF[i]+(QB[i]-QF[i])*m; lg=lambda i:QF[i]*(QB[i]/QF[i])**m
-    thr0,slope0,att,rel0,sat0,mem0,mems,rip0,drive0,bias0,bits0,crush0,lpf0,mk0=[lin(0),lin(1),lg(2),lg(3),lin(4),lin(5),lg(6),lin(7),lg(8),lin(9),lin(10),lin(11),lg(12),lin(13)]
+
+def lerp(a,b,t): return a+(b-a)*t
+def lerpl(a,b,t): return a*(b/a)**t
+
+def params(glue=50,grit=50,mood=50,tone=50,physics=30,sag=0,spread=70,sr=44100,CT=None):
+    c=max(0.0,1-mood/50)          # part de Clean
+    m=max(0.0,(mood-50)/50)       # Found -> Bad
+    g=glue/100-0.5; k=grit/100; hi=max(g,0)*2
+    gf=min(glue/50,1.0)**2.5      # le grain arrive progressivement avec Glue
+    L=lambda i:QF[i]+(QB[i]-QF[i])*m; G=lambda i:QF[i]*(QB[i]/QF[i])**m
+    # --- chemin Glue (Found/Bad)
+    thrG=L(0)-40*min(g,0)-10*hi
+    slG=L(1)+(1.2-L(1))*hi
+    attG=G(2); relG=G(3)*(1+hi)
+    satG=L(4)*(1-hi)+0.5*hi; memG=L(5)*(1-hi)+0.5*hi; memsG=G(6)
+    ripG=min(max(L(7)*2*k,0),0.9)*gf
+    drG=(1+(G(8)-1)*gf)*2**(1.5*max(g,0))
+    biasG=min(max(L(9),0.03)*4*k,0.6)*gf
+    bitsG=16-(16-(L(10)-6*(k-0.5)))*gf
+    crG=L(11)*gf*(1+0.5*hi)
+    lpG=G(12); mkG=L(13)*gf
+    # --- chemin Clean (VCA : feedback 2:1 -> 10:1, limitation vers midi, puis feedforward)
+    # Glue = Dynamics : 0 -> 1:1, 25 -> 2:1, 50 -> limiteur feedback, 75 -> feedforward, >75 -> sag
+    dyn=glue/100; lo=min(dyn*2,1.0); ffm=min(max((glue-50)/25,0.0),1.0); sgc=max((glue-75)/25,0.0)
+    ripC=1-ffm
+    slC=(9*lo**3.2 if ffm<=0 else 1/(1-ripC+ripC/9))+3*sgc**1.5
+    thrC=-10-20*lo
+    attC=1.0; relC=30.0; satC=0.0; memC=0.0; memsC=1.0
+    drC=0.3; biasC=0.0; bitsC=24.0; crC=0.0; lpC=18000.0; mkC=0.0
+    thr=lerp(thrG,thrC,c); slope=lerp(slG,slC,c); att=lerpl(attG,attC,c); rel=lerpl(relG,relC,c)
+    satk=lerp(satG,satC,c); memk=lerp(memG,memC,c); mems=lerpl(memsG,memsC,c); rip=lerp(ripG,ripC,c)
+    drive=lerpl(drG,drC,c); bias=lerp(biasG,biasC,c); bits=lerp(bitsG,bitsC,c); crush=lerp(crG,crC,c)
+    lpf0=lerpl(lpG,lpC,c); makeup=lerp(mkG,mkC,c); hiE=hi*(1-c)
     t=tone/100; lpf=lpf0*(800/lpf0)**(1-2*t) if t<0.5 else lpf0*(18000/lpf0)**(2*t-1); lpf=min(lpf,0.45*sr)
-    thr=thr0-40*min(g,0)-10*hi
-    slope=slope0+(1.2-slope0)*hi
-    rel=rel0*(1+1.0*hi)
-    sat=sat0*(1-hi)+0.5*hi; mem=mem0*(1-hi)+0.5*hi
-    drive=drive0*2**(1.5*g)
-    crush=crush0*(1+hi)
-    rip=min(max(rip0*2*k,0),0.9); bias=min(max(bias0,0.03)*4*k,0.6); bits=bits0-6*(k-0.5)
-    makeup=mk0+max(-40*g,0)*0  # Glue < 50 : seuil plus haut, pas de gain ajouté
-    wg=comp_db(mood,glue)
-    ph=physics/100; sg=sag/100
-    sfreq=2+6*ph; zeta=1-0.92*ph
-    return np.array([thr,slope,att,rel,sat,mem,mems,rip,drive,bias,bits,crush,lpf,makeup,hi,wg,ph,sfreq,zeta,sg])
+    ph=physics/100*(1-c*ripC); sg=sag/100; sp=spread/100   # pas de ressort dans la boucle feedback de Clean
+    wg=comp_db(mood,glue,CT)
+    tauC=0.25*c                 # release exponentiel (s) en Clean
+    hthr=-62.0                  # seuil du maintien (dBFS, crête)
+    crest=lerp(18.0,9.0,c)      # limiteur : discret en Found/Bad, plus présent en Clean
+    dts=1.0*c                   # lissage du détecteur (ms) : seulement en Clean
+    return np.array([thr,slope,att,rel,satk,memk,mems,rip,drive,bias,bits,crush,lpf,makeup,hiE,wg,
+                     ph,2+6*ph,1-0.92*ph,sg,sp,crest,dts,hthr,tauC])
+
 @njit(cache=True)
 def run(x,sr,p):
-    thr,slope,attms,reldbps,satk,memk,mems,rip,drive,bias,bits,crush,lpf,makeup,hi,wgdb,ph,sfreq,zeta,sg=p
-    att=1-math.exp(-1/(attms*1e-3*sr)); memc=1-math.exp(-1/(mems*sr))
-    lc=1-math.exp(-2*math.pi*lpf/sr); tb=math.tanh(bias); nrm=1-tb*tb; wg=10**(wgdb/20)
-    n=x.shape[0]; y=np.zeros_like(x); grs=np.zeros(n)
-    w=2*math.pi*sfreq; dt=1.0/sr; sy=0.0; sv=0.0
-    sa=1-math.exp(-1/(0.02*sr)); sr_=1-math.exp(-1/(0.25*sr)); senv=-60.0; slong=-60.0; slc=1-math.exp(-1/(3.0*sr)); oenv=0.0
+    (thr,slope,attms,rel,satk,memk,mems,rip,drive,bias,bits,crush,lpf,makeup,hi,wgdb,
+     ph,sfreq,zeta,sg,sp,crest,dts,hthr,tauC)=p
+    memc=1-math.exp(-1/(mems*sr)); lc=1-math.exp(-2*math.pi*lpf/sr)
+    tb=math.tanh(bias); nrm=1-tb*tb; wg=10**(wgdb/20)
+    sa=1-math.exp(-1/(0.02*sr)); srl=1-math.exp(-1/(0.25*sr)); slc=1-math.exp(-1/(3.0*sr))
     oa=1-math.exp(-1/(0.005*sr)); orl=1-math.exp(-1/(0.08*sr))
-    cdb=-120.0; mem=0.0; pL=0.0; pR=0.0; dxL=dxR=dyL=dyR=lL=lR=0.0
+    ga=1-math.exp(-1/(0.001*sr)); grl=1-math.exp(-1/(0.08*sr))
+    la=1-math.exp(-1/(0.0002*sr)); lrl=1-math.exp(-1/(0.06*sr)); lrm=1-math.exp(-1/(0.3*sr))
+    # décalages gauche/droite (Spread)
+    fa=np.array([1-0.1*sp,1+0.1*sp]); fr=np.array([1+0.15*sp,1-0.15*sp]); fw=np.array([1+0.12*sp,1-0.12*sp])
+    att=np.zeros(2); rl=np.zeros(2); w=np.zeros(2)
+    for c in range(2):
+        att[c]=1-math.exp(-1/(attms*fa[c]*1e-3*sr)); rl[c]=rel*fr[c]; w[c]=2*math.pi*sfreq*fw[c]
+    n=x.shape[0]; y=np.zeros_like(x); grs=np.zeros(n)
+    cdb=np.full(2,-120.0); mem=np.zeros(2); sy=np.zeros(2); sv=np.zeros(2); p=np.zeros(2)
+    dx=np.zeros(2); dy=np.zeros(2); lp=np.zeros(2); v=np.zeros(2); ge=np.zeros(2); idbc=np.zeros(2); odbc=np.zeros(2)
+    dk=1-math.exp(-1/(dts*1e-3*sr)) if dts>0 else 1.0; pw=np.zeros(4)
+    senv=-60.0; slong=-60.0; oenv=0.0; genv=-120.0; lenv=0.0; lrms=0.0
     for i in range(n):
-        di=max(abs(x[i,0]),abs(x[i,1])); idb=20*math.log10(di+1e-9)
-        do=max(abs(pL),abs(pR)); odb=20*math.log10(do+1e-9)+makeup
-        xdb=(1-rip)*idb+rip*odb
-        if xdb>cdb: cdb+=(xdb-cdb)*att
-        else:
-            over=max(cdb-thr,0.0)
-            rate=reldbps/((1+satk*over/10)*(1+memk*mem))
-            cdb=max(cdb-rate/sr,xdb)
-        gr=max(cdb-thr,0.0)*slope
-        mem+=memc*(min(gr/20,1.0)-mem)
-        # Sag : enveloppe lente du niveau traité -> effondrement du gain
+        for c in range(2):
+            pw[c]+=dk*(x[i,c]*x[i,c]-pw[c]); pw[2+c]+=dk*(p[c]*p[c]-pw[2+c])
+            idbc[c]=10*math.log10(pw[c]*(1+dts*0.0)+1e-18) + (3.0 if dts>0 else 0.0)
+            odbc[c]=20*math.log10(abs(p[c])+1e-9)+makeup
+        idb=max(idbc[0],idbc[1]); odb=max(odbc[0],odbc[1])
+        # Sag (commun)
         sidb=max(idb,-60.0)
-        senv+=(sidb-senv)*(sa if sidb>senv else sr_)
+        senv+=(sidb-senv)*(sa if sidb>senv else srl)
         slong+=slc*(sidb-slong)
         sagd=sg*min(max((senv-slong)/12+0.3,0.0),1.0)
-        tgt=gr-20*math.log10(1-0.6*sagd)
-        # Physics : ressort sur l'enveloppe (dépassement + oscillation)
-        if ph>0:
-            acc=w*w*(tgt-sy)-2*zeta*w*sv; sv+=acc*dt; sy+=sv*dt
-            ge=max(sy,-6.0)
-        else:
-            sy=tgt; sv=0.0; ge=tgt
-        grs[i]=ge
-        gain=10**((makeup-ge)/20)
-        vL=(math.tanh(min(max(drive*x[i,0]*gain+bias,-20),20))-tb)/(drive*nrm)
-        vR=(math.tanh(min(max(drive*x[i,1]*gain+bias,-20),20))-tb)/(drive*nrm)
-        pL=vL; pR=vR
+        sagdb=-20*math.log10(1-0.6*sagd)
+        # Gate discret contre le souffle (commun)
+        genv+=(idb-genv)*(ga if idb>genv else grl)
+        for c in range(2):
+            xi=(1-sp)*idb+sp*idbc[c]; xo=(1-sp)*odb+sp*odbc[c]
+            xdb=(1-rip)*xi+rip*xo
+            if xdb>cdb[c]: cdb[c]+=(xdb-cdb[c])*att[c]
+            else:
+                over=max(cdb[c]-thr,0.0)
+                # dans le silence, le gain arrête de remonter (pas de souffle qui monte)
+                hold=min(max((genv-hthr)/10,0.0),1.0)
+                rate=rl[c]/((1+satk*over/10)*(1+memk*mem[c]))
+                if tauC>0: rate+=over/tauC
+                rate*=hold
+                cdb[c]=max(cdb[c]-rate/sr,xdb)
+            gr=min(max(cdb[c]-thr,0.0)*slope,60.0)
+            mem[c]+=memc*(min(gr/20,1.0)-mem[c])
+            tgt=gr+sagdb
+            if ph>0:
+                acc=w[c]*w[c]*(tgt-sy[c])-2*zeta*w[c]*sv[c]; sv[c]+=acc/sr; sy[c]+=sv[c]/sr
+                g2=max(sy[c],-6.0)
+            else:
+                sy[c]=tgt; sv[c]=0.0; g2=tgt
+            ge[c]=g2
+            gain=10**((makeup-ge[c])/20)
+            v[c]=(math.tanh(min(max(drive*x[i,c]*gain+bias,-20.0),20.0))-tb)/(drive*nrm)
+            p[c]=v[c]
+        grs[i]=max(ge[0],ge[1])
         if sg>0:
-            ov=max(abs(vL),abs(vR)); oenv+=(ov-oenv)*(oa if ov>oenv else orl)
+            ov=max(abs(v[0]),abs(v[1])); oenv+=(ov-oenv)*(oa if ov>oenv else orl)
             dz=0.3*sagd*oenv
-            vL=math.copysign(max(abs(vL)-dz,0.0),vL); vR=math.copysign(max(abs(vR)-dz,0.0),vR)
-        a=vL-dxL+0.995*dyL; dxL=vL; dyL=a; lL+=lc*(a-lL)
-        b=vR-dxR+0.995*dyR; dxR=vR; dyR=b; lR+=lc*(b-lR)
-        q=2**(max(bits-crush*min(gr/24,1.0),3.0)-1)
-        sc=(1-hi)+hi*drive*nrm
-        y[i,0]=wg*math.floor(lL*sc*q+0.5)/(q*sc); y[i,1]=wg*math.floor(lR*sc*q+0.5)/(q*sc)
+            for c in range(2): v[c]=math.copysign(max(abs(v[c])-dz,0.0),v[c])
+        q=2**(max(bits-crush*min(max(ge[0],ge[1])/24,1.0),3.0)-1); sc=(1-hi)+hi*drive*nrm
+        o0=0.0; o1=0.0
+        for c in range(2):
+            a=v[c]-dx[c]+0.995*dy[c]; dx[c]=v[c]; dy[c]=a; lp[c]+=lc*(a-lp[c])
+            hv=wg*math.floor(lp[c]*sc*q+0.5)/(q*sc)
+            if c==0: o0=hv
+            else: o1=hv
+        # Limiteur de sortie : plafond = niveau moyen + crest, jamais au-dessus de -0.5 dBFS
+        pk=max(abs(o0),abs(o1)); lrms+=lrm*(pk*pk-lrms)
+        ceil=min(math.sqrt(lrms)*10**(crest/20),10**(-0.5/20)); ceil=max(ceil,1e-6)
+        need=pk/ceil
+        lenv+=(need-lenv)*(la if need>lenv else lrl)
+        lg=1.0/lenv if lenv>1.0 else 1.0
+        y[i,0]=o0*lg; y[i,1]=o1*lg
     return y,grs

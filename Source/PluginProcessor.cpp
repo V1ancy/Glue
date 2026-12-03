@@ -15,6 +15,7 @@ GlueProcessor::GlueProcessor()
     pOut  = apvts.getRawParameterValue ("output");
     pPhys = apvts.getRawParameterValue ("physics");
     pSag  = apvts.getRawParameterValue ("sag");
+    pSpread = apvts.getRawParameterValue ("spread");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout GlueProcessor::createLayout()
@@ -25,13 +26,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout GlueProcessor::createLayout(
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> v;
     v.push_back (std::make_unique<P> (ID { "glue", 1 }, "Glue", pct, 50.0f));
     v.push_back (std::make_unique<P> (ID { "grit", 1 }, "Grit", pct, 50.0f));
-    v.push_back (std::make_unique<P> (ID { "mood", 1 }, "Mood", pct, 0.0f));
+    v.push_back (std::make_unique<P> (ID { "mood", 1 }, "Mood", pct, 50.0f));
     v.push_back (std::make_unique<P> (ID { "tone", 1 }, "Tone", pct, 50.0f));
     v.push_back (std::make_unique<P> (ID { "mix", 1 }, "Mix", pct, 100.0f));
     v.push_back (std::make_unique<P> (ID { "output", 1 }, "Output",
                                       juce::NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f));
     v.push_back (std::make_unique<P> (ID { "physics", 1 }, "Physics", pct, 30.0f));
     v.push_back (std::make_unique<P> (ID { "sag", 1 }, "Sag", pct, 0.0f));
+    v.push_back (std::make_unique<P> (ID { "spread", 1 }, "Spread", pct, 70.0f));
     return { v.begin(), v.end() };
 }
 
@@ -45,7 +47,7 @@ bool GlueProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 
 void GlueProcessor::prepareToPlay (double sampleRate, int)
 {
-    for (auto* s : { &sGlue, &sGrit, &sMood, &sTone, &sMix, &sOut, &sPhys, &sSag })
+    for (auto* s : { &sGlue, &sGrit, &sMood, &sTone, &sMix, &sOut, &sPhys, &sSag, &sSpread })
         s->reset (sampleRate, 0.05);
     sGlue.setCurrentAndTargetValue (*pGlue);
     sGrit.setCurrentAndTargetValue (*pGrit);
@@ -55,6 +57,7 @@ void GlueProcessor::prepareToPlay (double sampleRate, int)
     sOut.setCurrentAndTargetValue (*pOut);
     sPhys.setCurrentAndTargetValue (*pPhys);
     sSag.setCurrentAndTargetValue (*pSag);
+    sSpread.setCurrentAndTargetValue (*pSpread);
     dsp.prepare (sampleRate);
 }
 
@@ -68,7 +71,7 @@ void GlueProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     sGlue.setTargetValue (*pGlue); sGrit.setTargetValue (*pGrit);
     sMood.setTargetValue (*pMood); sTone.setTargetValue (*pTone);
     sMix.setTargetValue (*pMix);   sOut.setTargetValue (*pOut);
-    sPhys.setTargetValue (*pPhys); sSag.setTargetValue (*pSag);
+    sPhys.setTargetValue (*pPhys); sSag.setTargetValue (*pSag); sSpread.setTargetValue (*pSpread);
 
     float* L = buffer.getWritePointer (0);
     float* R = nch > 1 ? buffer.getWritePointer (1) : nullptr;
@@ -87,6 +90,7 @@ void GlueProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         p.outDb = sOut.skip (len);
         p.physics = sPhys.skip (len);
         p.sag   = sSag.skip (len);
+        p.spread = sSpread.skip (len);
         dsp.setParams (p);
 
         for (int i = start; i < start + len; ++i)
