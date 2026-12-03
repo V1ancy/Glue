@@ -1,4 +1,7 @@
-// DVIANCE Glue — moteur DSP (identique au JSFX DVIANCE_Glue.jsfx)
+// DVIANCE Glue — moteur DSP v2 "pompe" (identique au JSFX DVIANCE_Glue.jsfx)
+// Condensateur façon Level-Loc : charge rapide, décharge lente en dB/s, ralentie quand il
+// sature et par une mémoire de quelques secondes ; au-dessus de Glue 50, release qui dérive
+// au hasard. Suivi d'une saturation asymétrique, d'un passe-bas et d'un crush.
 // Aucune dépendance JUCE : testable en ligne de commande.
 #pragma once
 #include <cmath>
@@ -24,107 +27,111 @@ public:
 
     void reset()
     {
-        eF = eS = fF = pL = pR = 0;
+        cdb = -120; mem = 0; pL = pR = 0;
         dxL = dxR = dyL = dyR = lL = lR = 0;
-        hvL = hvR = 0;
-        hc = 0;
-        gr = 0;
+        seed = 12345; drift = 0; dtgt = 0; dcount = 0;
         grMeter = 0;
     }
 
     void setParams (const Params& p)
     {
         current = p;
+        // Valeurs ajustées sur les pédales : Found (Lost + Found) -> Bad Mood
+        static const double QF[14] = { -31.483, 0.658, 2.018, 36.168, 0.061, 0.316, 3.019, 0.293, 1.208, 0.023, 11.473, 0.53, 2121.074, 1.536 };
+        static const double QB[14] = { -12.63, 0.979, 5.657, 55.117, 2.171, 1.504, 4.9, 0.454, 11.043, 0.009, 7.999, 5.355, 2259.905, 39.953 };
+        // Compensation de volume (dB), mood {0,50,100} x glue {0,25,50,75,100}
+        static const double CT[3][5] = { { 2.1, 7.0, 12.5, 19.9, 27.9 }, { -6.8, -3.7, 1.3, 5.9, 11.5 }, { 1.1, 3.3, 5.0, 8.0, 10.2 } };
+
         const double m = p.mood / 100.0;
         const double g = p.glue / 100.0 - 0.5;
         const double k = p.grit / 100.0;
         hi = std::max (g, 0.0) * 2.0;
 
-        auto lin = [m] (double a, double b) { return a + (b - a) * m; };
-        auto lg  = [] (double a, double b, double t) { return a * std::pow (b / a, t); };
+        auto lin = [m] (int i) { return QF[i] + (QB[i] - QF[i]) * m; };
+        auto lg  = [m] (int i) { return QF[i] * std::pow (QB[i] / QF[i], m); };
 
-        attms  = lg (2.91, 0.131, m);
-        attSms = lg (129.5, 90.4, m);
-        relFms = lg (254.4, 189.9, m);
-        relSms = lg (840.2, 796.1, m);
-        const double rip0   = lin (0.018, 0.763);
-        const double thr0   = lin (-37.4, -36.1);
-        ratio               = lin (28.7, 25.0);
-        knee                = lin (8.38, 8.44);
-        const double drive0 = lin (1.07, 7.54);
-        const double bias0  = lin (0.497, 0.23);
-        const double bits0  = lin (10.5, 7.92);
-        const double crush0 = lin (0.93, 6.98);
-        B                   = lin (0.189, 0.533);
-        const double lpf0   = lg (2506, 2524, m);
+        const double thr0 = lin (0), slope0 = lin (1), attms = lg (2), rel0 = lg (3);
+        const double sat0 = lin (4), mem0 = lin (5), mems = lg (6), rip0 = lin (7);
+        const double drive0 = lg (8), bias0 = lin (9), bits0 = lin (10), crush0 = lin (11);
+        const double lpf0 = lg (12);
+        makeup = lin (13);
 
         const double t = p.tone / 100.0;
-        double lpf = t < 0.5 ? lg (800, lpf0, t * 2) : lg (lpf0, 18000, (t - 0.5) * 2);
+        double lpf = t < 0.5 ? lpf0 * std::pow (800.0 / lpf0, 1 - 2 * t)
+                             : lpf0 * std::pow (18000.0 / lpf0, 2 * t - 1);
         lpf = std::min (lpf, 0.45 * sr);
 
-        relstretch = 10 * hi;
-        inv = 0.6 * hi * hi;
-
-        thr   = thr0 - 40 * g;
-        drive = drive0 * std::pow (2.0, 2 * g);
+        thr   = thr0 - 40 * std::min (g, 0.0) - 10 * hi;
+        slope = slope0 + (1.2 - slope0) * hi;
+        rel   = rel0 * (1 + hi);
+        satk  = sat0 * (1 - hi) + 0.5 * hi;
+        memk  = mem0 * (1 - hi) + 0.5 * hi;
+        drive = drive0 * std::pow (2.0, 1.5 * g);
         crush = crush0 * (1 + hi);
-        srmax = 10 * hi * m * k;
+        rip   = std::clamp (rip0 * 2 * k, 0.0, 0.9);
+        bias  = std::min (std::max (bias0, 0.03) * 4 * k, 0.6);
+        bits  = bits0 - 6 * (k - 0.5);
 
-        rip  = std::clamp (rip0 * 2 * k + 0.05 * (k - 0.5), 0.0, 0.95);
-        bias = std::min (bias0 * 2 * k, 0.6);
-        bits = bits0 - 6 * (k - 0.5);
-
-        att  = coef (attms);
-        attS = coef (attSms);
-        relF = coef (relFms);
-        relS = coef (relSms);
+        att  = 1 - std::exp (-1 / (attms * 0.001 * sr));
+        memc = 1 - std::exp (-1 / (mems * sr));
         lc   = 1 - std::exp (-2 * 3.14159265358979323846 * lpf / sr);
+        dper = (int) (0.5 * sr);
+        dsl  = 1 - std::exp (-1 / (0.25 * sr));
 
-        makeup = std::max (-12 - thr, 0.0) * (1 - 1 / ratio);
-        tb = th (bias);
+        tb = std::tanh (bias);
         nrm = 1 - tb * tb;
+
+        // compensation bilinéaire
+        const double mi = std::min (p.mood / 50.0, 1.999), gi = std::min (p.glue / 25.0, 3.999);
+        const int i = (int) mi, j = (int) gi;
+        const double fm = mi - i, fg = gi - j;
+        const double a = CT[i][j] + (CT[i][j + 1] - CT[i][j]) * fg;
+        const double b = CT[i + 1][j] + (CT[i + 1][j + 1] - CT[i + 1][j]) * fg;
+        wg = std::pow (10.0, (a + (b - a) * fm) / 20.0);
+
         wet = p.mix / 100.0;
         og = std::pow (10.0, p.outDb / 20.0);
-        wg = std::pow (10.0, (7 * m + (-2.2 + 12.7 * m) * hi + (32 - 17.4 * m) * hi * hi) / 20.0);
     }
 
     inline void processSample (float& l, float& r)
     {
         const double inL = l, inR = r;
 
-        // Détecteur en feedback (sortie précédente, stéréo lié)
-        const double d = std::max (std::abs (pL), std::abs (pR));
-        double rF = relF, rS = relS;
-        if (relstretch > 0)
+        // Détecteur : surtout l'entrée (pompe), un peu la sortie (grain)
+        const double idb = 20 * std::log10 (std::max (std::abs (inL), std::abs (inR)) + 1e-9);
+        const double odb = 20 * std::log10 (std::max (std::abs (pL), std::abs (pR)) + 1e-9) + makeup;
+        const double xdb = (1 - rip) * idb + rip * odb;
+
+        // Dérive aléatoire du release (Glue > 50)
+        if (hi > 0)
         {
-            const double st = 1 + relstretch * std::min (gr / 20, 1.0);
-            rF = coef (relFms * st);
-            rS = coef (relSms * st);
+            if (dcount <= 0)
+            {
+                seed = seed * 16807.0;
+                seed -= std::floor (seed / 2147483647.0) * 2147483647.0;
+                dtgt = seed / 2147483647.0 * 2 - 1;
+                dcount = dper;
+            }
+            dcount -= 1;
+            drift += dsl * (dtgt - drift);
         }
-        eF = d > eF ? att * eF + (1 - att) * d : rF * eF + (1 - rF) * d;
-        eS = d > eS ? attS * eS + (1 - attS) * d : rS * eS + (1 - rS) * d;
-        const double e = std::max (eF, eS);
-        const double ed = (1 - rip) * e + rip * d;
 
-        gr = gc (20 * std::log10 (ed + 1e-9));
-
-        // Surcompression façon Pop (feedforward, haut de Glue)
-        double gi = 0;
-        if (inv > 0)
+        // Condensateur : charge rapide, décharge en dB/s, ralentie par la saturation et la mémoire
+        if (xdb > cdb)
+            cdb += (xdb - cdb) * att;
+        else
         {
-            const double di = std::max (std::abs (inL), std::abs (inR));
-            fF = di > fF ? att * fF + (1 - att) * di : rF * fF + (1 - rF) * di;
-            gi = inv * std::max (20 * std::log10 (fF + 1e-9) - thr, 0.0);
+            const double over = std::max (cdb - thr, 0.0);
+            const double rate = rel / ((1 + satk * over / 10) * (1 + memk * mem)) * (1 + 0.9 * hi * drift);
+            cdb = std::max (cdb - rate / sr, xdb);
         }
-        const double gain = std::pow (10.0, (makeup - gr - gi) / 20);
-        const double ug = std::pow (10.0, gi / 20);
+        const double gr = std::max (cdb - thr, 0.0) * slope;
+        mem += memc * (std::min (gr / 20, 1.0) - mem);
 
-        // Drive inversé
-        const double dr = drive * (1 + B * gr / 6);
-        const double vL = sat (inL * gain, dr);
-        const double vR = sat (inR * gain, dr);
-        pL = vL * ug;
-        pR = vR * ug;
+        const double gain = std::pow (10.0, (makeup - gr) / 20);
+        const double vL = sat (inL * gain);
+        const double vR = sat (inR * gain);
+        pL = vL; pR = vR;
 
         // DC block + passe-bas
         const double yL = vL - dxL + 0.995 * dyL; dxL = vL; dyL = yL;
@@ -133,56 +140,38 @@ public:
         lR += lc * (yR - lR);
 
         // Crush qui respire avec la réduction de gain
-        const double amt = std::min (gr / 24, 1.0);
-        const double q = std::pow (2.0, std::max (bits - crush * amt, 3.0) - 1);
-        const double sc = (1 - hi) + hi * dr * nrm;
-        const int div = 1 + (int) std::floor (srmax * amt);
-        if (hc <= 0)
-        {
-            hvL = std::floor (lL * sc * q + 0.5) / (q * sc);
-            hvR = std::floor (lR * sc * q + 0.5) / (q * sc);
-            hc = div;
-        }
-        hc -= 1;
+        const double q = std::pow (2.0, std::max (bits - crush * std::min (gr / 24, 1.0), 3.0) - 1);
+        const double sc = (1 - hi) + hi * drive * nrm;
+        const double hvL = std::floor (lL * sc * q + 0.5) / (q * sc);
+        const double hvR = std::floor (lR * sc * q + 0.5) / (q * sc);
 
         l = (float) (og * (wet * wg * hvL + (1 - wet) * inL));
         r = (float) (og * (wet * wg * hvR + (1 - wet) * inR));
-
-        grMeter = gr + gi;
+        grMeter = gr;
     }
 
     double getGainReductionDb() const { return grMeter; }
 
 private:
-    static double th (double x)
+    double sat (double v) const
     {
-        x = std::clamp (x, -20.0, 20.0);
-        return std::tanh (x);
-    }
-    double coef (double ms) const { return std::exp (-1 / (ms * 0.001 * sr)); }
-    double sat (double v, double dr) const { return (th (dr * v + bias) - tb) / (dr * nrm); }
-    double gc (double xdb) const
-    {
-        const double o = xdb - thr;
-        if (o < -knee * 0.5) return 0;
-        if (o > knee * 0.5) return o * (1 - 1 / ratio);
-        return (1 - 1 / ratio) * (o + knee * 0.5) * (o + knee * 0.5) / (2 * knee);
+        const double x = std::clamp (drive * v + bias, -20.0, 20.0);
+        return (std::tanh (x) - tb) / (drive * nrm);
     }
 
     double sr = 44100;
     Params current;
 
-    // coefficients
-    double attms = 3, attSms = 100, relFms = 200, relSms = 800;
-    double att = 0, attS = 0, relF = 0, relS = 0, lc = 1;
-    double rip = 0, thr = -30, ratio = 4, knee = 8, drive = 1, bias = 0, bits = 16, crush = 0, B = 0;
-    double srmax = 0, relstretch = 0, inv = 0, hi = 0, makeup = 0, tb = 0, nrm = 1, wet = 1, og = 1, wg = 1;
+    double thr = -30, slope = 1, rel = 36, satk = 0, memk = 0, att = 0, memc = 0, lc = 1;
+    double rip = 0, drive = 1, bias = 0, bits = 12, crush = 0, makeup = 0, tb = 0, nrm = 1;
+    double hi = 0, wg = 1, wet = 1, og = 1, dsl = 0;
+    int dper = 22050;
 
-    // état
-    double eF = 0, eS = 0, fF = 0, pL = 0, pR = 0;
-    double dxL = 0, dxR = 0, dyL = 0, dyR = 0, lL = 0, lR = 0, hvL = 0, hvR = 0;
-    int hc = 0;
-    double gr = 0, grMeter = 0;
+    double cdb = -120, mem = 0, pL = 0, pR = 0;
+    double dxL = 0, dxR = 0, dyL = 0, dyR = 0, lL = 0, lR = 0;
+    double seed = 12345, drift = 0, dtgt = 0;
+    int dcount = 0;
+    double grMeter = 0;
 };
 
 } // namespace dviance

@@ -1,6 +1,6 @@
 # DVIANCE Glue
 
-Un « mauvais compresseur » inspiré de la Glue des pédales Chase Bliss Lost + Found et Bad Mood. Ce n'est pas un compresseur transparent : le détecteur est en feedback et suit en partie la forme d'onde, le drive augmente quand le signal est tassé, et la résolution baisse avec la réduction de gain. Le son se tasse de façon graveleuse en suivant son enveloppe.
+Un « mauvais compresseur » inspiré de la Glue des pédales Chase Bliss Lost + Found et Bad Mood, dans l'esprit du Shure Level-Loc. Le cœur est un condensateur qui se charge vite et se vide lentement, en dB par seconde ; il se vide encore plus lentement quand il sature et selon ce qui a été joué dans les secondes précédentes. Le son plonge à chaque attaque puis remonte en respirant, avec une saturation asymétrique et une résolution qui baisse quand ça tasse.
 
 Le réglage Mood va de Found (0, la Glue de la Lost + Found, tassement lent et dense, grain venant d'une saturation asymétrique et d'environ 10 bits) à Bad Mood (100, attaque quasi instantanée, détecteur qui suit la forme d'onde, crush qui respire). Glue et Grit à 50 correspondent aux réglages mesurés sur les pédales ; au-delà, le plugin extrapole. Tone règle le passe-bas de sortie, dont la position centrale (~2,5 kHz) reproduit l'assombrissement mesuré.
 
@@ -18,9 +18,9 @@ Pour la version JSFX, copier `DVIANCE_Glue.jsfx` dans le dossier `Effects` de RE
 
 ## Réglages
 
-Glue règle le tassement, Grit le grain (ondulation du détecteur, asymétrie, résolution), Mood passe de Found à Bad Mood, Tone le passe-bas de sortie, Mix le mélange avec le signal sec, Output le niveau. La LED s'allume avec la réduction de gain. Au-dessus de Glue 50, le release s'allonge quand ça sature (comme un Level-Loc) et la compression dépasse l'infini vers Glue 100 (comme Pop d'Airwindows), avec une compensation de niveau automatique.
+Glue règle le tassement, Grit le grain (ondulation du détecteur, asymétrie, résolution), Mood passe de Found à Bad Mood, Tone le passe-bas de sortie, Mix le mélange avec le signal sec, Output le niveau. La LED s'allume avec la réduction de gain. Au-dessus de Glue 50, le pompage devient plus profond, la compression dépasse l'infini vers Glue 100 (comme Pop d'Airwindows) et le release dérive au hasard, pour que deux passages identiques ne pompent jamais pareil. Le volume est compensé automatiquement sur toute la course.
 
 ## Calibrage
 
-Les constantes viennent d'une optimisation (`research/fit.py`) : une loop sèche extraite des vidéos de démonstration de chaque pédale est traitée par le modèle, et ses mesures (facteur de crête, écart dynamique, scintillement de l'enveloppe, remplissage entre harmoniques, pente spectrale) sont rapprochées de celles du passage avec la Glue. Les extraits audio ne sont pas inclus. Chase Bliss n'a pas publié l'algorithme : il s'agit d'une reconstruction à l'oreille et à la mesure, sans lien avec Chase Bliss.
+Les constantes viennent d'une optimisation (`research/fit3.py`, modèle `research/pump_model.py`) : une loop sèche extraite des vidéos de démonstration de chaque pédale est traitée par le modèle, et ses mesures (facteur de crête, écart dynamique, scintillement de l'enveloppe, remplissage entre harmoniques, pente spectrale, et respiration lente du niveau entre 0,3 et 4 Hz) sont rapprochées de celles du passage avec la Glue. Les extraits audio ne sont pas inclus. Chase Bliss n'a pas publié l'algorithme : il s'agit d'une reconstruction à l'oreille et à la mesure, sans lien avec Chase Bliss.
 

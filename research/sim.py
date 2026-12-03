@@ -1,50 +1,61 @@
-# Copie Python fidèle du JSFX (mêmes formules), pour tester hors REAPER
+# Copie Python du JSFX v2 (moteur "pompe"), mêmes formules
 import numpy as np, math
 from numba import njit
-def params(glue=50,grit=50,mood=0,tone=50,sr=44100):
+CT=[[2.1, 7.0, 12.5, 19.9, 27.9], [-6.8, -3.7, 1.3, 5.9, 11.5], [1.1, 3.3, 5.0, 8.0, 10.2]]
+def comp_db(mood,glue):
+    mi=min(mood/50,1.999); i=int(mi); fm=mi-i
+    gi=min(glue/25,3.999); j=int(gi); fg=gi-j
+    a=CT[i][j]+(CT[i][j+1]-CT[i][j])*fg; b=CT[i+1][j]+(CT[i+1][j+1]-CT[i+1][j])*fg
+    return a+(b-a)*fm
+QF=[-31.483,0.658,2.018,36.168,0.061,0.316,3.019,0.293,1.208,0.023,11.473,0.53,2121.074,1.536]
+QB=[-12.63,0.979,5.657,55.117,2.171,1.504,4.9,0.454,11.043,0.009,7.999,5.355,2259.905,39.953]
+def params(glue=50,grit=50,mood=0,tone=50,sr=44100,comp=None):
     m=mood/100; g=glue/100-0.5; k=grit/100; hi=max(g,0)*2
-    lin=lambda a,b:a+(b-a)*m; lg=lambda a,b,t=m:a*(b/a)**t
-    P=dict(attms=lg(2.91,0.131),attSms=lg(129.5,90.4),relFms=lg(254.4,189.9),relSms=lg(840.2,796.1),
-      rip0=lin(0.018,0.763),thr0=lin(-37.4,-36.1),ratio=lin(28.7,25.0),knee=lin(8.38,8.44),drive0=lin(1.07,7.54),
-      bias0=lin(0.497,0.23),bits0=lin(10.5,7.92),crush0=lin(0.93,6.98),B=lin(0.189,0.533),lpf0=lg(2506,2524))
-    t=tone/100; lpf=lg(800,P['lpf0'],t*2) if t<0.5 else lg(P['lpf0'],18000,(t-0.5)*2); lpf=min(lpf,0.45*sr)
-    thr=P['thr0']-40*g; drive=P['drive0']*2**(2*g); crush=P['crush0']*(1+hi); srmax=10*hi*m*k
-    rip=max(min(P['rip0']*2*k+0.05*(k-0.5),0.95),0); bias=min(P['bias0']*2*k,0.6); bits=P['bits0']-6*(k-0.5)
-    relstretch=10*hi; inv=0.6*hi*hi; ratio=P['ratio']
-    makeup=max(-12-thr,0)*(1-1/ratio)
-    return np.array([P['attms'],P['attSms'],P['relFms'],P['relSms'],rip,thr,ratio,P['knee'],drive,bias,bits,crush,P['B'],lpf,srmax,relstretch,inv,makeup,7*m+(-2.2+12.7*m)*hi+(32-17.4*m)*hi*hi,hi])
+    lin=lambda i:QF[i]+(QB[i]-QF[i])*m; lg=lambda i:QF[i]*(QB[i]/QF[i])**m
+    thr0,slope0,att,rel0,sat0,mem0,mems,rip0,drive0,bias0,bits0,crush0,lpf0,mk0=[lin(0),lin(1),lg(2),lg(3),lin(4),lin(5),lg(6),lin(7),lg(8),lin(9),lin(10),lin(11),lg(12),lin(13)]
+    t=tone/100; lpf=lpf0*(800/lpf0)**(1-2*t) if t<0.5 else lpf0*(18000/lpf0)**(2*t-1); lpf=min(lpf,0.45*sr)
+    thr=thr0-40*min(g,0)-10*hi
+    slope=slope0+(1.2-slope0)*hi
+    rel=rel0*(1+1.0*hi)
+    sat=sat0*(1-hi)+0.5*hi; mem=mem0*(1-hi)+0.5*hi
+    drive=drive0*2**(1.5*g)
+    crush=crush0*(1+hi)
+    rip=min(max(rip0*2*k,0),0.9); bias=min(max(bias0,0.03)*4*k,0.6); bits=bits0-6*(k-0.5)
+    makeup=mk0+max(-40*g,0)*0  # Glue < 50 : seuil plus haut, pas de gain ajouté
+    wg=comp_db(mood,glue)
+    return np.array([thr,slope,att,rel,sat,mem,mems,rip,drive,bias,bits,crush,lpf,makeup,hi,wg])
 @njit(cache=True)
 def run(x,sr,p):
-    attms,attSms,relFms,relSms,rip,thr,ratio,knee,drive,bias,bits,crush,B,lpf,srmax,relstretch,inv,makeup,ogdb,hi=p
-    att=math.exp(-1/(attms*1e-3*sr)); attS=math.exp(-1/(attSms*1e-3*sr))
-    relF=math.exp(-1/(relFms*1e-3*sr)); relS=math.exp(-1/(relSms*1e-3*sr)); lc=1-math.exp(-2*math.pi*lpf/sr)
-    tb=math.tanh(bias); nrm=1-tb*tb; og=10**(ogdb/20)
+    thr,slope,attms,reldbps,satk,memk,mems,rip,drive,bias,bits,crush,lpf,makeup,hi,wgdb=p
+    att=1-math.exp(-1/(attms*1e-3*sr)); memc=1-math.exp(-1/(mems*sr))
+    lc=1-math.exp(-2*math.pi*lpf/sr); tb=math.tanh(bias); nrm=1-tb*tb; wg=10**(wgdb/20)
     n=x.shape[0]; y=np.zeros_like(x); grs=np.zeros(n)
-    eF=eS=fF=pL=pR=dxL=dxR=dyL=dyR=lL=lR=hvL=hvR=0.0; hc=0; gr=0.0
+    seed=12345.0; drift=0.0; dtgt=0.0; dcount=0; dper=int(0.5*sr); dsl=1-math.exp(-1/(0.25*sr))
+    cdb=-120.0; mem=0.0; pL=0.0; pR=0.0; dxL=dxR=dyL=dyR=lL=lR=0.0
     for i in range(n):
-        inL=x[i,0]; inR=x[i,1]; d=max(abs(pL),abs(pR))
-        if relstretch>0:
-            st=1+relstretch*min(gr/20,1.0); rF=math.exp(-1/(relFms*st*1e-3*sr)); rS=math.exp(-1/(relSms*st*1e-3*sr))
-        else: rF=relF; rS=relS
-        eF = att*eF+(1-att)*d if d>eF else rF*eF+(1-rF)*d
-        eS = attS*eS+(1-attS)*d if d>eS else rS*eS+(1-rS)*d
-        ed=(1-rip)*max(eF,eS)+rip*d; o=20*math.log10(ed+1e-9)-thr
-        if o<-knee/2: gr=0.0
-        elif o>knee/2: gr=o*(1-1/ratio)
-        else: gr=(1-1/ratio)*(o+knee/2)**2/(2*knee)
-        gi=0.0
-        if inv>0:
-            di=max(abs(inL),abs(inR)); fF = att*fF+(1-att)*di if di>fF else rF*fF+(1-rF)*di
-            gi=inv*max(20*math.log10(fF+1e-9)-thr,0.0)
-        grs[i]=gr+gi; gain=10**((makeup-gr-gi)/20); dr=drive*(1+B*gr/6); ug=10**(gi/20)
-        vL=(math.tanh(min(max(dr*inL*gain+bias,-20),20))-tb)/(dr*nrm); vR=(math.tanh(min(max(dr*inR*gain+bias,-20),20))-tb)/(dr*nrm)
-        pL=vL*ug; pR=vR*ug
+        di=max(abs(x[i,0]),abs(x[i,1])); idb=20*math.log10(di+1e-9)
+        do=max(abs(pL),abs(pR)); odb=20*math.log10(do+1e-9)+makeup
+        xdb=(1-rip)*idb+rip*odb
+        if hi>0:
+            if dcount<=0:
+                seed=seed*16807.0; seed-=math.floor(seed/2147483647.0)*2147483647.0
+                dtgt=seed/2147483647.0*2-1; dcount=dper
+            dcount-=1; drift+=dsl*(dtgt-drift)
+        if xdb>cdb: cdb+=(xdb-cdb)*att
+        else:
+            over=max(cdb-thr,0.0)
+            rate=reldbps/((1+satk*over/10)*(1+memk*mem))*(1+0.9*hi*drift)
+            cdb=max(cdb-rate/sr,xdb)
+        gr=max(cdb-thr,0.0)*slope
+        mem+=memc*(min(gr/20,1.0)-mem)
+        grs[i]=gr
+        gain=10**((makeup-gr)/20)
+        vL=(math.tanh(min(max(drive*x[i,0]*gain+bias,-20),20))-tb)/(drive*nrm)
+        vR=(math.tanh(min(max(drive*x[i,1]*gain+bias,-20),20))-tb)/(drive*nrm)
+        pL=vL; pR=vR
         a=vL-dxL+0.995*dyL; dxL=vL; dyL=a; lL+=lc*(a-lL)
         b=vR-dxR+0.995*dyR; dxR=vR; dyR=b; lR+=lc*(b-lR)
-        amt=min(gr/24,1.0); q=2**(max(bits-crush*amt,3.0)-1); div=1+int(math.floor(srmax*amt))
-        if hc<=0:
-            sc=(1-hi)+hi*dr*nrm
-            hvL=math.floor(lL*sc*q+0.5)/(q*sc); hvR=math.floor(lR*sc*q+0.5)/(q*sc); hc=div
-        hc-=1
-        y[i,0]=og*hvL; y[i,1]=og*hvR
+        q=2**(max(bits-crush*min(gr/24,1.0),3.0)-1)
+        sc=(1-hi)+hi*drive*nrm
+        y[i,0]=wg*math.floor(lL*sc*q+0.5)/(q*sc); y[i,1]=wg*math.floor(lR*sc*q+0.5)/(q*sc)
     return y,grs

@@ -1,10 +1,11 @@
 desc:DVIANCE Glue
-//tags: compressor saturation lofi
+//tags: compressor saturation lofi pump
 //author: DVIANCE
-// "Mauvais compresseur" inspiré de la Glue des pédales Chase Bliss.
-// Constantes ajustées par optimisation sur des extraits des deux pédales :
-// Mood 0 = Found (Lost + Found), Mood 100 = Bad Mood.
-// Glue 50 et Grit 50 = réglages mesurés ; au-delà on extrapole.
+// "Mauvais compresseur" inspiré de la Glue des pédales Chase Bliss (v2, moteur "pompe").
+// Condensateur façon Level-Loc : charge rapide, décharge lente en dB/s, ralentie quand il
+// sature et par une mémoire de quelques secondes. Au-dessus de Glue 50 : pompage plus profond,
+// ratio au-delà de l'infini et release qui dérive au hasard.
+// Mood 0 = Found (Lost + Found), Mood 100 = Bad Mood. Glue 50 / Grit 50 = réglages mesurés.
 
 slider1:glue=50<0,100,0.1>Glue
 slider2:grit=50<0,100,0.1>Grit
@@ -19,12 +20,20 @@ out_pin:left output
 out_pin:right output
 
 @init
-eF = eS = 0;
-fF = 0; gr = 0;
-pL = pR = 0;
-dxL = dxR = dyL = dyR = 0;
-lL = lR = 0;
-hc = 0; hvL = hvR = 0;
+cdb = -120; mem = 0; pL = pR = 0;
+dxL = dxR = dyL = dyR = lL = lR = 0;
+seed = 12345; drift = 0; dtgt = 0; dcount = 0;
+
+// Found -> Bad Mood (thr, slope, att_ms, rel_dbps, sat_k, mem_k, mem_s, rip, drive, bias, bits, crush, lpf, makeup)
+QF = 0; QB = 16; CT = 32;
+QF[0]=-31.483; QF[1]=0.658; QF[2]=2.018; QF[3]=36.168; QF[4]=0.061; QF[5]=0.316; QF[6]=3.019;
+QF[7]=0.293; QF[8]=1.208; QF[9]=0.023; QF[10]=11.473; QF[11]=0.53; QF[12]=2121.074; QF[13]=1.536;
+QB[0]=-12.63; QB[1]=0.979; QB[2]=5.657; QB[3]=55.117; QB[4]=2.171; QB[5]=1.504; QB[6]=4.9;
+QB[7]=0.454; QB[8]=11.043; QB[9]=0.009; QB[10]=7.999; QB[11]=5.355; QB[12]=2259.905; QB[13]=39.953;
+// compensation de volume (dB) : mood {0,50,100} x glue {0,25,50,75,100}
+CT[0]=2.1;  CT[1]=7.0;  CT[2]=12.5; CT[3]=19.9; CT[4]=27.9;
+CT[5]=-6.8; CT[6]=-3.7; CT[7]=1.3;  CT[8]=5.9;  CT[9]=11.5;
+CT[10]=1.1; CT[11]=3.3; CT[12]=5.0; CT[13]=8.0; CT[14]=10.2;
 
 function th(x) local(e2)
 (
@@ -32,130 +41,101 @@ function th(x) local(e2)
   e2 = exp(2*x);
   (e2 - 1)/(e2 + 1);
 );
-
-function lin(a, b, t) ( a + (b - a)*t; );
-function lg(a, b, t)  ( a*pow(b/a, t); );
-
-function gc(xdb) local(o)
-(
-  o = xdb - thr;
-  o < -knee*0.5 ? 0 :
-  o >  knee*0.5 ? o*(1 - 1/ratio) :
-  (1 - 1/ratio) * sqr(o + knee*0.5) / (2*knee);
-);
-
-function sat(v) ( (th(dr*v + bias) - tb) / (dr*norm); );
+function lin(i) ( QF[i] + (QB[i] - QF[i])*m; );
+function lg(i)  ( QF[i]*pow(QB[i]/QF[i], m); );
+function sat(v) ( (th(drive*v + bias) - tb)/(drive*nrm); );
 
 @slider
 m = mood/100;
-g = glue/100 - 0.5;   // -0.5..+0.5 autour du point mesuré
-k = grit/100;         // 0.5 = point mesuré
-hi = max(g, 0)*2;     // 0..1 sur la moitié haute de Glue
+g = glue/100 - 0.5;
+k = grit/100;
+hi = max(g, 0)*2;
 
-// Valeurs ajustées : Found -> Bad Mood
-attms  = lg(2.91,  0.131, m);
-attSms = lg(129.5, 90.4,  m);
-relFms = lg(254.4, 189.9, m);
-relSms = lg(840.2, 796.1, m);
-rip0   = lin(0.018, 0.763, m);
-thr0   = lin(-37.4, -36.1, m);
-ratio  = lin(28.7,  25.0,  m);
-knee   = lin(8.38,  8.44,  m);
-drive0 = lin(1.07,  7.54,  m);
-bias0  = lin(0.497, 0.23,  m);
-bits0  = lin(10.5,  7.92,  m);
-crush0 = lin(0.93,  6.98,  m);
-B      = lin(0.189, 0.533, m);
-lpf0   = lg(2506,   2524,  m);
+thr0 = lin(0); slope0 = lin(1); attms = lg(2); rel0 = lg(3);
+sat0 = lin(4); mem0 = lin(5); mems = lg(6); rip0 = lin(7);
+drive0 = lg(8); bias0 = lin(9); bits0 = lin(10); crush0 = lin(11);
+lpf0 = lg(12); makeup = lin(13);
 
-// Tone : 50 = passe-bas mesuré (~2,5 kHz), 0 = ~800 Hz, 100 = quasi ouvert (~18 kHz)
 t = tone/100;
-lpf = t < 0.5 ? lg(800, lpf0, t*2) : lg(lpf0, 18000, (t - 0.5)*2);
+lpf = t < 0.5 ? lpf0*pow(800/lpf0, 1 - 2*t) : lpf0*pow(18000/lpf0, 2*t - 1);
 lpf = min(lpf, 0.45*srate);
 
-// Moitié haute de Glue (au-delà des pédales) :
-// release qui s'allonge avec la saturation (Level-Loc) et ratio au-delà de l'infini (Pop)
-relstretch = 10*hi;          // jusqu'à x11 quand ça sature fort
-inv = 0.6*hi*hi;             // pente ajoutée : >0 fait passer le ratio au-delà de l'infini
-
-// Glue : seuil, drive et crush autour du point mesuré
-thr   = thr0 - 40*g;
-drive = drive0*pow(2, 2*g);
+thr   = thr0 - 40*min(g, 0) - 10*hi;
+slope = slope0 + (1.2 - slope0)*hi;
+rel   = rel0*(1 + hi);
+satk  = sat0*(1 - hi) + 0.5*hi;
+memk  = mem0*(1 - hi) + 0.5*hi;
+drive = drive0*pow(2, 1.5*g);
 crush = crush0*(1 + hi);
-srmax = 10*hi*m*k;
+rip   = min(max(rip0*2*k, 0), 0.9);
+bias  = min(max(bias0, 0.03)*4*k, 0.6);
+bits  = bits0 - 6*(k - 0.5);
 
-// Grit : ondulation du détecteur, asymétrie, résolution
-rip  = min(rip0*2*k + 0.05*(k - 0.5), 0.95);
-rip  = max(rip, 0);
-bias = min(bias0*2*k, 0.6);
-bits = bits0 - 6*(k - 0.5);
-
-att  = exp(-1/(attms*0.001*srate));
-attS = exp(-1/(attSms*0.001*srate));
-relF = exp(-1/(relFms*0.001*srate));
-relS = exp(-1/(relSms*0.001*srate));
+att  = 1 - exp(-1/(attms*0.001*srate));
+memc = 1 - exp(-1/(mems*srate));
 lc   = 1 - exp(-2*$pi*lpf/srate);
-
-makeup = max(-12 - thr, 0) * (1 - 1/ratio);
+dper = floor(0.5*srate);
+dsl  = 1 - exp(-1/(0.25*srate));
 tb = th(bias);
-norm = 1 - tb*tb;
+nrm = 1 - tb*tb;
+
+// compensation bilinéaire
+mi = min(mood/50, 1.999); gi = min(glue/25, 3.999);
+ii = floor(mi); jj = floor(gi); fm = mi - ii; fg = gi - jj;
+ca = CT[ii*5+jj] + (CT[ii*5+jj+1] - CT[ii*5+jj])*fg;
+cb = CT[(ii+1)*5+jj] + (CT[(ii+1)*5+jj+1] - CT[(ii+1)*5+jj])*fg;
+wg = 10^((ca + (cb - ca)*fm)/20);
+
 wet = mix/100;
 og = 10^(outdb/20);
-// compensation de niveau du signal traité (Bad Mood ~7 dB plus bas, haut de Glue)
-wg = 10^((7*m + (-2.2 + 12.7*m)*hi + (32 - 17.4*m)*hi*hi)/20);
 
 @sample
 inL = spl0; inR = spl1;
 
-// Détecteur en feedback (sortie précédente, stéréo lié)
-d = max(abs(pL), abs(pR));
-// release étiré quand ça sature (Glue > 50 seulement)
-relstretch > 0 ? (
-  st = 1 + relstretch*min(gr/20, 1);
-  rF = exp(-1/(relFms*st*0.001*srate));
-  rS = exp(-1/(relSms*st*0.001*srate));
-) : ( rF = relF; rS = relS; );
-eF = d > eF ? att*eF + (1-att)*d : rF*eF + (1-rF)*d;
-eS = d > eS ? attS*eS + (1-attS)*d : rS*eS + (1-rS)*d;
-e = max(eF, eS);
-ed = (1-rip)*e + rip*d;
+// Détecteur : surtout l'entrée (pompe), un peu la sortie (grain)
+idb = 20*log10(max(abs(inL), abs(inR)) + 0.000000001);
+odb = 20*log10(max(abs(pL), abs(pR)) + 0.000000001) + makeup;
+xdb = (1 - rip)*idb + rip*odb;
 
-gr = gc(20*log10(ed + 0.000000001));
-
-// Surcompression façon Pop : détecteur sur l'entrée (feedforward), seulement en haut de Glue
-gi = 0;
-inv > 0 ? (
-  di = max(abs(inL), abs(inR));
-  fF = di > fF ? att*fF + (1-att)*di : rF*fF + (1-rF)*di;
-  gi = inv*max(20*log10(fF + 0.000000001) - thr, 0);
+// Dérive aléatoire du release (Glue > 50)
+hi > 0 ? (
+  dcount <= 0 ? (
+    seed = seed*16807;
+    seed -= floor(seed/2147483647)*2147483647;
+    dtgt = seed/2147483647*2 - 1;
+    dcount = dper;
+  );
+  dcount -= 1;
+  drift += dsl*(dtgt - drift);
 );
-gain = 10^((makeup - gr - gi)/20);
-ug = 10^(gi/20);   // le détecteur en feedback ne voit pas la surcompression
 
-// Drive inversé : plus on tasse, plus on pousse
-dr = drive*(1 + B*gr/6);
+// Condensateur : charge rapide, décharge en dB/s, ralentie par la saturation et la mémoire
+xdb > cdb ? (
+  cdb += (xdb - cdb)*att;
+) : (
+  over = max(cdb - thr, 0);
+  rate = rel/((1 + satk*over/10)*(1 + memk*mem))*(1 + 0.9*hi*drift);
+  cdb = max(cdb - rate/srate, xdb);
+);
+gr = max(cdb - thr, 0)*slope;
+mem += memc*(min(gr/20, 1) - mem);
 
+gain = 10^((makeup - gr)/20);
 vL = sat(inL*gain);
 vR = sat(inR*gain);
-pL = vL*ug; pR = vR*ug;
+pL = vL; pR = vR;
 
-// DC block puis passe-bas doux (la Glue assombrit sur les deux pédales)
+// DC block + passe-bas
 yL = vL - dxL + 0.995*dyL; dxL = vL; dyL = yL;
 yR = vR - dxR + 0.995*dyR; dxR = vR; dyR = yR;
 lL += lc*(yL - lL);
 lR += lc*(yR - lR);
 
 // Crush qui respire avec la réduction de gain
-amt = min(gr/24, 1);
-q = 2^(max(bits - crush*amt, 3) - 1);
-sc = (1 - hi) + hi*dr*norm;   // en haut de Glue, crush relatif à la plage du saturateur
-div = 1 + floor(srmax*amt);
-hc <= 0 ? (
-  hvL = floor(lL*sc*q + 0.5)/(q*sc);
-  hvR = floor(lR*sc*q + 0.5)/(q*sc);
-  hc = div;
-);
-hc -= 1;
+q = 2^(max(bits - crush*min(gr/24, 1), 3) - 1);
+sc = (1 - hi) + hi*drive*nrm;
+hvL = floor(lL*sc*q + 0.5)/(q*sc);
+hvR = floor(lR*sc*q + 0.5)/(q*sc);
 
-spl0 = og*(wet*wg*hvL + (1-wet)*inL);
-spl1 = og*(wet*wg*hvR + (1-wet)*inR);
+spl0 = og*(wet*wg*hvL + (1 - wet)*inL);
+spl1 = og*(wet*wg*hvR + (1 - wet)*inR);
