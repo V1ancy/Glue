@@ -73,9 +73,10 @@ void PedalLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w,
 //==============================================================================
 GlueEditor::GlueEditor (GlueProcessor& p) : AudioProcessorEditor (&p), proc (p)
 {
-    const char* ids[]   = { "glue", "grit", "mood", "tone", "mix", "output" };
-    const char* names[] = { "GLUE", "GRIT", "MOOD", "TONE", "MIX", "OUTPUT" };
-    const char* subs[]  = { "SQUASH", "GRAIN", "FOUND > BAD", "DARKNESS", "BLEND", "LEVEL" };
+    const char* ids[]   = { "glue", "grit", "mood", "sag", "tone", "physics", "mix", "output" };
+    const char* names[] = { "GLUE", "GRIT", "MOOD", "SAG", "TONE", "PHYSICS", "MIX", "OUTPUT" };
+    const char* subs[]  = { "SQUASH", "GRAIN", "FOUND > BAD", "COLLAPSE", "DARKNESS", "SPRING", "BLEND", "LEVEL" };
+    const double defaults[] = { 50, 50, 0, 0, 50, 30, 100, 0 };
 
     for (size_t i = 0; i < knobs.size(); ++i)
     {
@@ -85,7 +86,7 @@ GlueEditor::GlueEditor (GlueProcessor& p) : AudioProcessorEditor (&p), proc (p)
         k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
         k.slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         k.slider.setLookAndFeel (&lnf);
-        k.slider.setDoubleClickReturnValue (true, i == 5 ? 0.0 : (i == 2 ? 0.0 : (i == 4 ? 100.0 : 50.0)));
+        k.slider.setDoubleClickReturnValue (true, defaults[i]);
         k.slider.onValueChange = [this] { repaint(); };
         k.slider.onDragStart = [this] { repaint(); };
         k.slider.onDragEnd = [this] { repaint(); };
@@ -93,7 +94,7 @@ GlueEditor::GlueEditor (GlueProcessor& p) : AudioProcessorEditor (&p), proc (p)
         k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, ids[i], k.slider);
     }
 
-    setSize (340, 560);
+    setSize (420, 560);
     startTimerHz (30);
 }
 
@@ -112,12 +113,12 @@ void GlueEditor::resized()
 {
     body = getLocalBounds().toFloat().reduced (12.0f, 10.0f);
 
-    const float kSize = 78.0f;
-    const float colW = body.getWidth() / 3.0f;
+    const float kSize = 76.0f;
+    const float colW = body.getWidth() / 4.0f;
     const float rows[] = { body.getY() + 22.0f, body.getY() + 152.0f };
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < 8; ++i)
     {
-        const int row = i / 3, col = i % 3;
+        const int row = i / 4, col = i % 4;
         const float cx = body.getX() + colW * ((float) col + 0.5f);
         knobs[(size_t) i].slider.setBounds (juce::Rectangle<float> (kSize, kSize)
                                                 .withCentre ({ cx, rows[row] + kSize * 0.5f })

@@ -3,8 +3,8 @@ desc:DVIANCE Glue
 //author: DVIANCE
 // "Mauvais compresseur" inspiré de la Glue des pédales Chase Bliss (v2, moteur "pompe").
 // Condensateur façon Level-Loc : charge rapide, décharge lente en dB/s, ralentie quand il
-// sature et par une mémoire de quelques secondes. Au-dessus de Glue 50 : pompage plus profond,
-// ratio au-delà de l'infini et release qui dérive au hasard.
+// sature et par une mémoire de quelques secondes. Au-dessus de Glue 50 : pompage plus profond
+// et ratio au-delà de l'infini. Physics : ressort sur l'enveloppe. Sag : effondrement façon tube.
 // Mood 0 = Found (Lost + Found), Mood 100 = Bad Mood. Glue 50 / Grit 50 = réglages mesurés.
 
 slider1:glue=50<0,100,0.1>Glue
@@ -13,6 +13,8 @@ slider3:mood=0<0,100,0.1>Mood (Found > Bad)
 slider4:mix=100<0,100,0.1>Mix (%)
 slider5:outdb=0<-24,12,0.1>Output (dB)
 slider6:tone=50<0,100,0.1>Tone
+slider7:physics=30<0,100,0.1>Physics
+slider8:sag=0<0,100,0.1>Sag
 
 in_pin:left input
 in_pin:right input
@@ -22,7 +24,7 @@ out_pin:right output
 @init
 cdb = -120; mem = 0; pL = pR = 0;
 dxL = dxR = dyL = dyR = lL = lR = 0;
-seed = 12345; drift = 0; dtgt = 0; dcount = 0;
+sy = sv = 0; senv = slong = -60; oenv = 0; sagd = 0;
 
 // Found -> Bad Mood (thr, slope, att_ms, rel_dbps, sat_k, mem_k, mem_s, rip, drive, bias, bits, crush, lpf, makeup)
 QF = 0; QB = 16; CT = 32;
@@ -74,8 +76,14 @@ bits  = bits0 - 6*(k - 0.5);
 att  = 1 - exp(-1/(attms*0.001*srate));
 memc = 1 - exp(-1/(mems*srate));
 lc   = 1 - exp(-2*$pi*lpf/srate);
-dper = floor(0.5*srate);
-dsl  = 1 - exp(-1/(0.25*srate));
+ph = physics/100; sg = sag/100;
+w = 2*$pi*(2 + 6*ph);
+zeta = 1 - 0.92*ph;
+sa  = 1 - exp(-1/(0.02*srate));
+srl = 1 - exp(-1/(0.25*srate));
+slc = 1 - exp(-1/(3*srate));
+oa  = 1 - exp(-1/(0.005*srate));
+orl = 1 - exp(-1/(0.08*srate));
 tb = th(bias);
 nrm = 1 - tb*tb;
 
@@ -97,33 +105,47 @@ idb = 20*log10(max(abs(inL), abs(inR)) + 0.000000001);
 odb = 20*log10(max(abs(pL), abs(pR)) + 0.000000001) + makeup;
 xdb = (1 - rip)*idb + rip*odb;
 
-// Dérive aléatoire du release (Glue > 50)
-hi > 0 ? (
-  dcount <= 0 ? (
-    seed = seed*16807;
-    seed -= floor(seed/2147483647)*2147483647;
-    dtgt = seed/2147483647*2 - 1;
-    dcount = dper;
-  );
-  dcount -= 1;
-  drift += dsl*(dtgt - drift);
-);
-
 // Condensateur : charge rapide, décharge en dB/s, ralentie par la saturation et la mémoire
 xdb > cdb ? (
   cdb += (xdb - cdb)*att;
 ) : (
   over = max(cdb - thr, 0);
-  rate = rel/((1 + satk*over/10)*(1 + memk*mem))*(1 + 0.9*hi*drift);
+  rate = rel/((1 + satk*over/10)*(1 + memk*mem));
   cdb = max(cdb - rate/srate, xdb);
 );
 gr = max(cdb - thr, 0)*slope;
 mem += memc*(min(gr/20, 1) - mem);
 
-gain = 10^((makeup - gr)/20);
+// Sag : quand on joue plus fort que la moyenne récente, le gain s'effondre
+sidb = max(idb, -60);
+senv += (sidb - senv)*(sidb > senv ? sa : srl);
+slong += slc*(sidb - slong);
+sagd = sg*min(max((senv - slong)/12 + 0.3, 0), 1);
+tgt = gr - 20*log10(1 - 0.6*sagd);
+
+// Physics : ressort sur l'enveloppe (dépassement + oscillation)
+ph > 0 ? (
+  acc = w*w*(tgt - sy) - 2*zeta*w*sv;
+  sv += acc/srate;
+  sy += sv/srate;
+  ge = max(sy, -6);
+) : (
+  sy = tgt; sv = 0; ge = tgt;
+);
+
+gain = 10^((makeup - ge)/20);
 vL = sat(inL*gain);
 vR = sat(inR*gain);
 pL = vL; pR = vR;
+
+// Sag : le signal s'essouffle (zone morte relative au niveau)
+sg > 0 ? (
+  ov = max(abs(vL), abs(vR));
+  oenv += (ov - oenv)*(ov > oenv ? oa : orl);
+  dz = 0.3*sagd*oenv;
+  vL = sign(vL)*max(abs(vL) - dz, 0);
+  vR = sign(vR)*max(abs(vR) - dz, 0);
+);
 
 // DC block + passe-bas
 yL = vL - dxL + 0.995*dyL; dxL = vL; dyL = yL;

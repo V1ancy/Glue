@@ -1,7 +1,8 @@
 // DVIANCE Glue — moteur DSP v2 "pompe" (identique au JSFX DVIANCE_Glue.jsfx)
 // Condensateur façon Level-Loc : charge rapide, décharge lente en dB/s, ralentie quand il
-// sature et par une mémoire de quelques secondes ; au-dessus de Glue 50, release qui dérive
-// au hasard. Suivi d'une saturation asymétrique, d'un passe-bas et d'un crush.
+// sature et par une mémoire de quelques secondes. Physics : ressort sur l'enveloppe
+// (dépassement, oscillation). Sag : effondrement façon tube saturé quand on joue plus fort.
+// Suivi d'une saturation asymétrique, d'un passe-bas et d'un crush.
 // Aucune dépendance JUCE : testable en ligne de commande.
 #pragma once
 #include <cmath>
@@ -15,7 +16,7 @@ class GlueDSP
 public:
     struct Params
     {
-        float glue = 50, grit = 50, mood = 0, tone = 50, mix = 100, outDb = 0;
+        float glue = 50, grit = 50, mood = 0, tone = 50, mix = 100, outDb = 0, physics = 30, sag = 0;
     };
 
     void prepare (double sampleRate)
@@ -29,7 +30,7 @@ public:
     {
         cdb = -120; mem = 0; pL = pR = 0;
         dxL = dxR = dyL = dyR = lL = lR = 0;
-        seed = 12345; drift = 0; dtgt = 0; dcount = 0;
+        sy = 0; sv = 0; senv = -60; slong = -60; oenv = 0; sagd = 0;
         grMeter = 0;
     }
 
@@ -75,8 +76,15 @@ public:
         att  = 1 - std::exp (-1 / (attms * 0.001 * sr));
         memc = 1 - std::exp (-1 / (mems * sr));
         lc   = 1 - std::exp (-2 * 3.14159265358979323846 * lpf / sr);
-        dper = (int) (0.5 * sr);
-        dsl  = 1 - std::exp (-1 / (0.25 * sr));
+        ph = p.physics / 100.0;
+        sg = p.sag / 100.0;
+        w  = 2 * 3.14159265358979323846 * (2 + 6 * ph);
+        zeta = 1 - 0.92 * ph;
+        sa  = 1 - std::exp (-1 / (0.02 * sr));
+        srl = 1 - std::exp (-1 / (0.25 * sr));
+        slc = 1 - std::exp (-1 / (3.0 * sr));
+        oa  = 1 - std::exp (-1 / (0.005 * sr));
+        orl = 1 - std::exp (-1 / (0.08 * sr));
 
         tb = std::tanh (bias);
         nrm = 1 - tb * tb;
@@ -102,36 +110,53 @@ public:
         const double odb = 20 * std::log10 (std::max (std::abs (pL), std::abs (pR)) + 1e-9) + makeup;
         const double xdb = (1 - rip) * idb + rip * odb;
 
-        // Dérive aléatoire du release (Glue > 50)
-        if (hi > 0)
-        {
-            if (dcount <= 0)
-            {
-                seed = seed * 16807.0;
-                seed -= std::floor (seed / 2147483647.0) * 2147483647.0;
-                dtgt = seed / 2147483647.0 * 2 - 1;
-                dcount = dper;
-            }
-            dcount -= 1;
-            drift += dsl * (dtgt - drift);
-        }
-
         // Condensateur : charge rapide, décharge en dB/s, ralentie par la saturation et la mémoire
         if (xdb > cdb)
             cdb += (xdb - cdb) * att;
         else
         {
             const double over = std::max (cdb - thr, 0.0);
-            const double rate = rel / ((1 + satk * over / 10) * (1 + memk * mem)) * (1 + 0.9 * hi * drift);
+            const double rate = rel / ((1 + satk * over / 10) * (1 + memk * mem));
             cdb = std::max (cdb - rate / sr, xdb);
         }
         const double gr = std::max (cdb - thr, 0.0) * slope;
         mem += memc * (std::min (gr / 20, 1.0) - mem);
 
-        const double gain = std::pow (10.0, (makeup - gr) / 20);
-        const double vL = sat (inL * gain);
-        const double vR = sat (inR * gain);
+        // Sag : quand on joue plus fort que la moyenne récente, le gain s'effondre
+        const double sidb = std::max (idb, -60.0);
+        senv += (sidb - senv) * (sidb > senv ? sa : srl);
+        slong += slc * (sidb - slong);
+        sagd = sg * std::clamp ((senv - slong) / 12 + 0.3, 0.0, 1.0);
+        const double tgt = gr - 20 * std::log10 (1 - 0.6 * sagd);
+
+        // Physics : ressort sur l'enveloppe (dépassement + oscillation)
+        double ge;
+        if (ph > 0)
+        {
+            const double acc = w * w * (tgt - sy) - 2 * zeta * w * sv;
+            sv += acc / sr;
+            sy += sv / sr;
+            ge = std::max (sy, -6.0);
+        }
+        else
+        {
+            sy = tgt; sv = 0; ge = tgt;
+        }
+
+        const double gain = std::pow (10.0, (makeup - ge) / 20);
+        double vL = sat (inL * gain);
+        double vR = sat (inR * gain);
         pL = vL; pR = vR;
+
+        // Sag : le signal s'essouffle (zone morte relative au niveau)
+        if (sg > 0)
+        {
+            const double ov = std::max (std::abs (vL), std::abs (vR));
+            oenv += (ov - oenv) * (ov > oenv ? oa : orl);
+            const double dz = 0.3 * sagd * oenv;
+            vL = std::copysign (std::max (std::abs (vL) - dz, 0.0), vL);
+            vR = std::copysign (std::max (std::abs (vR) - dz, 0.0), vR);
+        }
 
         // DC block + passe-bas
         const double yL = vL - dxL + 0.995 * dyL; dxL = vL; dyL = yL;
@@ -147,7 +172,7 @@ public:
 
         l = (float) (og * (wet * wg * hvL + (1 - wet) * inL));
         r = (float) (og * (wet * wg * hvR + (1 - wet) * inR));
-        grMeter = gr;
+        grMeter = std::max (ge, 0.0);
     }
 
     double getGainReductionDb() const { return grMeter; }
@@ -164,13 +189,12 @@ private:
 
     double thr = -30, slope = 1, rel = 36, satk = 0, memk = 0, att = 0, memc = 0, lc = 1;
     double rip = 0, drive = 1, bias = 0, bits = 12, crush = 0, makeup = 0, tb = 0, nrm = 1;
-    double hi = 0, wg = 1, wet = 1, og = 1, dsl = 0;
-    int dper = 22050;
+    double hi = 0, wg = 1, wet = 1, og = 1;
+    double ph = 0.3, sg = 0, w = 1, zeta = 1, sa = 0, srl = 0, slc = 0, oa = 0, orl = 0;
 
     double cdb = -120, mem = 0, pL = 0, pR = 0;
     double dxL = 0, dxR = 0, dyL = 0, dyR = 0, lL = 0, lR = 0;
-    double seed = 12345, drift = 0, dtgt = 0;
-    int dcount = 0;
+    double sy = 0, sv = 0, senv = -60, slong = -60, oenv = 0, sagd = 0;
     double grMeter = 0;
 };
 

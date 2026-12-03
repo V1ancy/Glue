@@ -39,10 +39,11 @@ public:
 
 private:
     dviance::GlueDSP dsp;
-    juce::SmoothedValue<float> sGlue, sGrit, sMood, sTone, sMix, sOut;
+    juce::SmoothedValue<float> sGlue, sGrit, sMood, sTone, sMix, sOut, sPhys, sSag;
     std::atomic<float>* pGlue = nullptr; std::atomic<float>* pGrit = nullptr;
     std::atomic<float>* pMood = nullptr; std::atomic<float>* pTone = nullptr;
     std::atomic<float>* pMix = nullptr;  std::atomic<float>* pOut = nullptr;
+    std::atomic<float>* pPhys = nullptr; std::atomic<float>* pSag = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GlueProcessor)
 };

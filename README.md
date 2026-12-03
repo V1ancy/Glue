@@ -18,7 +18,7 @@ Pour la version JSFX, copier `DVIANCE_Glue.jsfx` dans le dossier `Effects` de RE
 
 ## Réglages
 
-Glue règle le tassement, Grit le grain (ondulation du détecteur, asymétrie, résolution), Mood passe de Found à Bad Mood, Tone le passe-bas de sortie, Mix le mélange avec le signal sec, Output le niveau. La LED s'allume avec la réduction de gain. Au-dessus de Glue 50, le pompage devient plus profond, la compression dépasse l'infini vers Glue 100 (comme Pop d'Airwindows) et le release dérive au hasard, pour que deux passages identiques ne pompent jamais pareil. Le volume est compensé automatiquement sur toute la course.
+Glue règle le tassement, Grit le grain (ondulation du détecteur, asymétrie, résolution), Mood passe de Found à Bad Mood, Tone le passe-bas de sortie, Mix le mélange avec le signal sec, Output le niveau. Physics (idée reprise de la Chase Bliss Clean) place un ressort sur l'enveloppe : à 0 le gain suit exactement, plus haut il dépasse sa cible et oscille, jusqu'à un tremblement nerveux à 100. Sag fait s'effondrer le son quand on joue plus fort que la moyenne des dernières secondes, comme un tube saturé, et fait crachoter les fins de notes. La LED s'allume avec la réduction de gain. Au-dessus de Glue 50, le pompage devient plus profond, la compression dépasse l'infini vers Glue 100 (comme Pop d'Airwindows). Le volume est compensé automatiquement sur toute la course.
 
 ## Calibrage
 
