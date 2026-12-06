@@ -51,7 +51,7 @@ def params(glue=50,grit=0,mood=50,tone=50,physics=30,sag=0,spread=70,sr=44100,CT
     # Grit (pré) : saturation avant le compresseur ; douce et symétrique en Clean, asymétrique en Found/Bad
     gdrv=1+6*k**1.5; gasym=0.25*k*(1-c)
     ph=physics/100*(1-c*ripC); sg=sag/100; sp=spread/100   # pas de ressort dans la boucle feedback de Clean
-    wg=comp_db(mood,glue,CT)+sg*(5.5+5.5*(1-abs(mood-50)/50))   # Sag compensé en volume
+    wg=comp_db(mood,glue,CT)+sg*5.0   # Sag compensé en volume
     tauC=0.25*c                 # release exponentiel (s) en Clean
     hthr=-55.0                  # seuil du maintien (dBFS, crête)
     crest=lerp(18.0,9.0,c)      # limiteur : discret en Found/Bad, plus présent en Clean
@@ -81,6 +81,8 @@ def run(x,sr,p):
     senv=-60.0; slong=-60.0; oenv=0.0; genv=-120.0; lenv=0.0; lrms=0.0
     gtb=math.tanh(gasym); gnrm=gdrv*(1-gtb*gtb); xs=np.zeros(2)
     gk=1-math.exp(-1/(gsms*1e-3*sr)) if gsms>0 else 1.0; gsm=np.zeros(2)
+    nwin=max(int(0.06*sr),1); nbuf=nwin; sbuf=np.zeros((2,nbuf)); ssum=np.zeros(2); bpos=0
+    lmean=np.zeros(2); limean=np.zeros(2); lmc=1-math.exp(-1/(8.0*sr))
     sph=0.0; sinc=2*math.pi*6.5/sr;
     for i in range(n):
         for c in range(2):
@@ -94,10 +96,6 @@ def run(x,sr,p):
         sidb=max(idb,-60.0)
         senv+=(sidb-senv)*(sa if sidb>senv else srl)
         slong+=slc*(sidb-slong)
-        sagd=sg*min(max((senv-slong)/6,0.0),1.0)     # ne réagit qu'aux passages plus forts que la moyenne récente
-        sagdb=-20*math.log10(1-0.85*sagd)
-        sph+=sinc
-        if sph>2*math.pi: sph-=2*math.pi
         # Gate discret contre le souffle (commun)
         genv+=(idb-genv)*(ga if idb>genv else grl)
         for c in range(2):
@@ -114,8 +112,7 @@ def run(x,sr,p):
                 cdb[c]=max(cdb[c]-rate/sr,xdb)
             gr=min(max(cdb[c]-thr,0.0)*slope,60.0)
             mem[c]+=memc*(min(gr/20,1.0)-mem[c])
-            fl=6.0*sagd*math.sin(sph+c*sp*1.5708)     # vacillement (~6,5 Hz, jusqu'à ±6 dB), décalé gauche/droite par Spread
-            tgt=gr+sagdb+fl
+            tgt=gr
             if ph>0:
                 acc=w[c]*w[c]*(tgt-sy[c])-2*zeta*w[c]*sv[c]; sv[c]+=acc/sr; sy[c]+=sv[c]/sr
                 g2=max(sy[c],-6.0)
@@ -127,10 +124,25 @@ def run(x,sr,p):
             v[c]=(math.tanh(min(max(drive*xs[c]*gain+bias,-20.0),20.0))-tb)/(drive*nrm)
             p[c]=v[c]
         grs[i]=max(ge[0],ge[1])
+        # Sag façon PowerSag (Airwindows, MIT) : réservoir sur fenêtre glissante ; plein, il épaissit la forme
+        # d'onde (sinus) ; vidé par un jeu plus fort que la moyenne, il l'affame (1 - cos) et le volume s'effondre
         if sg>0:
-            ov=max(abs(v[0]),abs(v[1])); oenv+=(ov-oenv)*(oa if ov>oenv else orl)
-            dz=0.6*sagd*oenv
-            for c in range(2): v[c]=math.copysign(max(abs(v[c])-dz,0.0),v[c])
+            for c in range(2):
+                ai=abs(xs[c]); av=abs(v[c])
+                ssum[c]+=ai-sbuf[c,bpos]; sbuf[c,bpos]=ai     # réservoir : ce que l'on joue (avant compression)
+                limean[c]+=lmc*(ai-limean[c])
+                lmean[c]+=lmc*(av-lmean[c])
+                short=max(ssum[c],0.0)/nwin
+                ctrl=sg*short/(limean[c]+1e-9)
+                clampg=1.0
+                if ctrl>1.0:
+                    clampg=max(1.0-(ctrl-1.0)*1.5,0.25); ctrl=1.0
+                thick=(1.0-ctrl)*2.0-1.0; o=abs(thick)
+                scl=3.0*lmean[c]+1e-9
+                b=min(av/scl,1.57079633)
+                shaped=(math.sin(b) if thick>0 else 1.0-math.cos(b))*scl
+                v[c]=(v[c]*(1-o)+math.copysign(shaped,v[c])*o)*clampg
+            bpos=(bpos+1)%nbuf
         q=2**(max(bits-crush*min(max(ge[0],ge[1])/24,1.0),3.0)-1); sc=(1-hi)+hi*drive*nrm
         o0=0.0; o1=0.0
         for c in range(2):

@@ -2,12 +2,13 @@
 // Mood 0 = Clean (compresseur VCA propre), 50 = Found (Lost + Found), 100 = Bad Mood.
 // Condensateur façon Level-Loc : charge rapide, décharge lente en dB/s, ralentie quand il
 // sature et par une mémoire ; maintenue dans le silence (pas de souffle qui monte).
-// Physics : ressort sur l'enveloppe. Sag : effondrement façon tube. Spread : détecteurs
+// Physics : ressort sur l'enveloppe. Sag : réservoir façon PowerSag (Airwindows, licence MIT). Spread : détecteurs
 // gauche/droite indépendants et légèrement décalés. Limiteur de sortie discret.
 // Aucune dépendance JUCE : testable en ligne de commande.
 #pragma once
 #include <cmath>
 #include <algorithm>
+#include <vector>
 
 namespace dviance
 {
@@ -24,6 +25,8 @@ public:
     void prepare (double sampleRate)
     {
         sr = sampleRate;
+        nwin = std::max (1, (int) (0.06 * sr));
+        for (auto& b : sbuf) b.assign ((size_t) nwin, 0.0);
         reset();
         setParams (current);
     }
@@ -36,6 +39,8 @@ public:
             dx[c] = 0; dy[c] = 0; lp[c] = 0; pwI[c] = 0;
         }
         gsm[0] = gsm[1] = 0; sph = 0;
+        for (int c = 0; c < 2; ++c) { ssum[c] = 0; limean[c] = 0; lmean[c] = 0; std::fill (sbuf[c].begin(), sbuf[c].end(), 0.0); }
+        bpos = 0;
         senv = -60; slong = -60; oenv = 0; genv = -120; lenv = 0; lrms = 0;
         grMeter = 0;
     }
@@ -119,7 +124,7 @@ public:
         gtb = std::tanh (gasym);
         gnrm = gdrv * (1 - gtb * gtb);
         gk = c > 0 ? 1 - std::exp (-1 / (3.0 * c * 1e-3 * sr)) : 1.0;   // lissage du gain en Clean
-        sinc = 2 * PI * 6.5 / sr;
+        lmc = 1 - std::exp (-1 / (8.0 * sr));
 
         // compensation bilinéaire
         {
@@ -128,7 +133,7 @@ public:
             const double fm = mi - i, fg = gi - j;
             const double a = CT[i][j] + (CT[i][j + 1] - CT[i][j]) * fg;
             const double b = CT[i + 1][j] + (CT[i + 1][j + 1] - CT[i + 1][j]) * fg;
-            wg = std::pow (10.0, (a + (b - a) * fm + sg * (5.5 + 5.5 * (1 - std::abs (mood - 50) / 50))) / 20);
+            wg = std::pow (10.0, (a + (b - a) * fm + sg * 5.0) / 20);   // Sag compensé en volume
         }
 
         memc = 1 - std::exp (-1 / (mems * sr));
@@ -178,15 +183,6 @@ public:
         }
         const double idb = std::max (idbc[0], idbc[1]), odb = std::max (odbc[0], odbc[1]);
 
-        // Sag (commun)
-        const double sidb = std::max (idb, -60.0);
-        senv += (sidb - senv) * (sidb > senv ? sa : srl);
-        slong += slc * (sidb - slong);
-        const double sagd = sg * std::clamp ((senv - slong) / 6, 0.0, 1.0);   // seulement quand on joue plus fort
-        const double sagdb = -20 * std::log10 (1 - 0.85 * sagd);
-        sph += sinc;
-        if (sph > 2 * 3.14159265358979323846) sph -= 2 * 3.14159265358979323846;
-
         // enveloppe pour le maintien dans le silence
         genv += (idb - genv) * (idb > genv ? ga : grl);
         const double hold = std::clamp ((genv - hthr) / 10, 0.0, 1.0);
@@ -208,8 +204,7 @@ public:
             }
             const double gr = std::min (std::max (cdb[c] - thr, 0.0) * slope, 60.0);
             mem[c] += memc * (std::min (gr / 20, 1.0) - mem[c]);
-            const double fl = 6.0 * sagd * std::sin (sph + c * sp * 1.5708);   // vacillement ~6,5 Hz
-            const double tgt = gr + sagdb + fl;
+            const double tgt = gr;
             double g2;
             if (ph > 0)
             {
@@ -231,13 +226,28 @@ public:
         }
         const double gmax = std::max (ge[0], ge[1]);
 
+        // Sag façon PowerSag : réservoir sur fenêtre glissante. Plein, il épaissit la forme d'onde (sinus) ;
+        // vidé par un jeu plus fort que la moyenne, il l'affame (1 - cos) et le volume s'effondre.
         if (sg > 0)
         {
-            const double ov = std::max (std::abs (v[0]), std::abs (v[1]));
-            oenv += (ov - oenv) * (ov > oenv ? oa : orl);
-            const double dz = 0.6 * sagd * oenv;
             for (int c = 0; c < 2; ++c)
-                v[c] = std::copysign (std::max (std::abs (v[c]) - dz, 0.0), v[c]);
+            {
+                const double ai = std::abs (x[c]), av = std::abs (v[c]);
+                ssum[c] += ai - sbuf[c][(size_t) bpos];
+                sbuf[c][(size_t) bpos] = ai;
+                limean[c] += lmc * (ai - limean[c]);
+                lmean[c] += lmc * (av - lmean[c]);
+                const double shortm = std::max (ssum[c], 0.0) / nwin;
+                double ctrl = sg * shortm / (limean[c] + 1e-9);
+                double clampg = 1.0;
+                if (ctrl > 1.0) { clampg = std::max (1.0 - (ctrl - 1.0) * 1.5, 0.25); ctrl = 1.0; }
+                const double thick = (1.0 - ctrl) * 2.0 - 1.0, o = std::abs (thick);
+                const double scl = 3.0 * lmean[c] + 1e-9;
+                const double b = std::min (av / scl, 1.57079633);
+                const double shaped = (thick > 0 ? std::sin (b) : 1.0 - std::cos (b)) * scl;
+                v[c] = (v[c] * (1 - o) + std::copysign (shaped, v[c]) * o) * clampg;
+            }
+            bpos = (bpos + 1) % nwin;
         }
 
         const double q = std::pow (2.0, std::max (bits - crush * std::min (gmax / 24, 1.0), 3.0) - 1);
@@ -276,7 +286,10 @@ private:
     double memc = 0, lc = 1, tb = 0, nrm = 1, sa = 0, srl = 0, slc = 0, oa = 0, orl = 0, ga = 0, grl = 0;
     double la = 0, lrl = 0, lrm = 0, dk = 1, wet = 1, og = 1;
     double att[2] {}, rl[2] {}, w[2] {};
-    double kg = 0, gdrv = 1, gasym = 0, gtb = 0, gnrm = 1, gk = 1, sinc = 0;
+    double kg = 0, gdrv = 1, gasym = 0, gtb = 0, gnrm = 1, gk = 1, lmc = 0;
+    std::vector<double> sbuf[2];
+    double ssum[2] {}, limean[2] {}, lmean[2] {};
+    int nwin = 1, bpos = 0;
 
     double cdb[2] { -120, -120 }, mem[2] {}, sy[2] {}, sv[2] {}, p[2] {};
     double dx[2] {}, dy[2] {}, lp[2] {}, pwI[2] {};

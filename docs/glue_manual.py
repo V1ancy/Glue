@@ -51,9 +51,10 @@ m.p("<b>Tone</b> règle le filtre passe-bas de sortie. En Found et Bad Mood, sa 
     "jusqu'à 18 kHz.")
 m.p("<b>Physics</b> (repris de la pédale Clean) place un ressort sur l'enveloppe. À 0, le gain suit exactement sa cible ; "
     "plus haut, il la dépasse et oscille, jusqu'à un tremblement nerveux à 100.")
-m.p("<b>Sag</b> fait s'effondrer le son quand on joue plus fort que la moyenne des dernières secondes, comme un tube saturé : "
-    "les passages forts plongent sous les passages doux, le gain vacille vers 6,5 Hz et les fins de notes crachotent. Le "
-    "niveau moyen est compensé, pour qu'on entende l'effondrement plutôt qu'une simple baisse de volume.")
+m.p("<b>Sag</b> reprend le principe de PowerSag d'Airwindows : un réservoir, comme une alimentation de lampe, qui se "
+    "remplit et se vide selon ce que l'on joue. Plein, il épaissit la forme d'onde ; quand on joue plus fort que la "
+    "moyenne des dernières secondes, il se vide, affame la forme d'onde (le son s'amaigrit et crachote) et le volume "
+    "s'effondre avant de revenir quand le réservoir se recharge. Le niveau moyen est compensé.")
 m.p("<b>Spread</b> donne à chaque côté son propre détecteur, avec une attaque, un release et un ressort légèrement "
     "décalés : la gauche et la droite pompent un peu différemment, et l'image s'élargit. À 0, les deux côtés pompent "
     "ensemble.")
@@ -94,5 +95,5 @@ m.p("<b>Le gain tremble ?</b> C'est Physics : baissez-le pour un gain qui suit l
 m.p("<b>La compression ne s'entend pas assez en Clean ?</b> En Clean, Glue est un vrai compresseur VCA : montez-le au-delà "
     "de 50 pour passer en limiteur.")
 m.space(16)
-m.sm("Glue 0.1.0 — Dietcoke audio. Reconstruction indépendante, sans lien avec Chase Bliss. Construit avec JUCE.")
+m.sm("Glue 0.1.0 — Dietcoke audio. Reconstruction indépendante, sans lien avec Chase Bliss. Sag d'après PowerSag d'Airwindows (licence MIT). Construit avec JUCE.")
 m.build(sys.argv[1])
