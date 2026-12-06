@@ -37,6 +37,7 @@ public:
         {
             cdb[c] = -120; mem[c] = 0; sy[c] = 0; sv[c] = 0; p[c] = 0;
             dx[c] = 0; dy[c] = 0; lp[c] = 0; pwI[c] = 0;
+            cdbC[c] = -120; ps[c] = 0; grG[c] = 0; grC[c] = 0;
         }
         gsm[0] = gsm[1] = 0; sph = 0;
         for (int c = 0; c < 2; ++c) { ssum[c] = 0; limean[c] = 0; lmean[c] = 0; std::fill (sbuf[c].begin(), sbuf[c].end(), 0.0); }
@@ -51,7 +52,7 @@ public:
         static const double QF[14] = { -31.483, 0.658, 2.018, 36.168, 0.061, 0.316, 3.019, 0.293, 1.208, 0.023, 11.473, 0.53, 2121.074, 1.536 };
         static const double QB[14] = { -12.63, 0.979, 5.657, 55.117, 2.171, 1.504, 4.9, 0.454, 11.043, 0.009, 7.999, 5.355, 2259.905, 39.953 };
         // compensation de volume (dB) : mood {0,25,50,75,100} x glue {0,25,50,75,100}
-        static const double CT[5][5] = { { 2.4, 6.9, 19.3, 19.2, 30.0 }, { 2.2, 6.3, 26.0, 20.0, 30.0 },
+        static const double CT[5][5] = { { 1.9, 7.8, 21.7, 22.4, 30.0 }, { 2.8, 8.3, 21.1, 21.4, 30.0 },
                                          { 3.0, 7.2, 12.7, 22.7, 30.0 }, { 1.8, 0.4, -1.3, 2.1, 6.6 },
                                          { 1.8, -0.8, 5.6, 7.9, 10.1 } };
 
@@ -87,14 +88,12 @@ public:
         const double slC = (ffm <= 0 ? 9 * std::pow (lo, 3.2) : 1 / (1 - ripC + ripC / 9)) + 3 * std::pow (sgc, 1.5);
         const double thrC = -10 - 20 * lo;
 
-        thr = lerp (thrG, thrC, c);
-        slope = lerp (slG, slC, c);
-        const double attms = lerpl (attG, 1.0, c);
-        const double rel = lerpl (relG, 30.0, c);
-        satk = lerp (satG, 0.0, c);
-        memk = lerp (memG, 0.0, c);
-        const double mems = lerpl (memsG, 1.0, c);
-        rip = lerp (ripG, ripC, c);
+        // Deux compresseurs séparés (Glue et Clean) dont les réductions de gain sont mélangées par Mood ;
+        // seul le chemin audio (saturation, résolution, filtre, makeup) est interpolé.
+        cm = c;
+        thr = thrG; slope = slG; satk = satG; memk = memG; rip = ripG;
+        const double attms = attG, rel = relG, mems = memsG;
+        thrCc = thrC; slCc = slC; ripCc = ripC;
         drive = lerpl (drG, 0.3, c);
         bias = lerp (biasG, 0.0, c);
         bits = lerp (bitsG, 24.0, c);
@@ -107,14 +106,13 @@ public:
         double lpf = t < 0.5 ? lpf0 * std::pow (800.0 / lpf0, 1 - 2 * t) : lpf0 * std::pow (18000.0 / lpf0, 2 * t - 1);
         lpf = std::min (lpf, 0.45 * sr);
 
-        ph = prm.physics / 100.0 * (1 - c * ripC);   // pas de ressort dans la boucle feedback de Clean
+        ph = prm.physics / 100.0;
         sg = prm.sag / 100.0;
         sp = prm.spread / 100.0;
         const double sfreq = 2 + 6 * ph;
         zeta = 1 - 0.92 * ph;
         crest = lerp (18.0, 9.0, c);
-        dts = 1.0 * c;
-        tauC = 0.25 * c;   // release exponentiel en Clean
+
 
         // Grit (pré) : saturation avant le compresseur ; douce et symétrique en Clean, asymétrique en Found/Bad
         kg = k;
@@ -150,7 +148,7 @@ public:
         la = 1 - std::exp (-1 / (0.0002 * sr));
         lrl = 1 - std::exp (-1 / (0.06 * sr));
         lrm = 1 - std::exp (-1 / (0.3 * sr));
-        dk = dts > 0 ? 1 - std::exp (-1 / (dts * 1e-3 * sr)) : 1.0;
+        dk = 1 - std::exp (-1 / (1.0e-3 * sr));   // détecteur Clean : RMS 1 ms
 
         const double fa[2] = { 1 - 0.1 * sp, 1 + 0.1 * sp };
         const double fr[2] = { 1 + 0.15 * sp, 1 - 0.15 * sp };
@@ -159,6 +157,8 @@ public:
         {
             att[ch] = 1 - std::exp (-1 / (attms * fa[ch] * 1e-3 * sr));
             rl[ch] = rel * fr[ch];
+            attCc[ch] = 1 - std::exp (-1 / (1.0 * fa[ch] * 1e-3 * sr));
+            rlCc[ch] = 30.0 * fr[ch];
             w[ch] = 2 * PI * sfreq * fw[ch];
         }
 
@@ -173,15 +173,20 @@ public:
         if (kg > 0)
             for (int c = 0; c < 2; ++c)
                 x[c] = (std::tanh (gdrv * x[c] + gasym) - gtb) / gnrm;
-        double idbc[2], odbc[2], v[2], ge[2];
-        const double off = dts > 0 ? 3.0 : 0.0;
+        double idbc[2], odbc[2], idbC[2] { -180, -180 }, odbS[2] { -180, -180 }, v[2], ge[2];
         for (int c = 0; c < 2; ++c)
         {
-            pwI[c] += dk * (x[c] * x[c] - pwI[c]);
-            idbc[c] = 10 * std::log10 (pwI[c] + 1e-18) + off;
+            idbc[c] = 10 * std::log10 (x[c] * x[c] + 1e-18);                 // détecteur Glue : instantané
             odbc[c] = 20 * std::log10 (std::abs (p[c]) + 1e-9) + makeup;
+            if (cm > 0)
+            {
+                pwI[c] += dk * (x[c] * x[c] - pwI[c]);                        // détecteur Clean : RMS 1 ms
+                idbC[c] = 10 * std::log10 (pwI[c] + 1e-18) + 3.0;
+                odbS[c] = 20 * std::log10 (std::abs (ps[c]) + 1e-9) + makeup;  // boucle sur le signal sans ressort
+            }
         }
         const double idb = std::max (idbc[0], idbc[1]), odb = std::max (odbc[0], odbc[1]);
+        const double idbCm = std::max (idbC[0], idbC[1]), odbSm = std::max (odbS[0], odbS[1]);
 
         // enveloppe pour le maintien dans le silence
         genv += (idb - genv) * (idb > genv ? ga : grl);
@@ -189,25 +194,52 @@ public:
 
         for (int c = 0; c < 2; ++c)
         {
-            const double xi = (1 - sp) * idb + sp * idbc[c];
-            const double xo = (1 - sp) * odb + sp * odbc[c];
-            const double xdb = (1 - rip) * xi + rip * xo;
-            if (xdb > cdb[c])
-                cdb[c] += (xdb - cdb[c]) * att[c];
-            else
+            if (cm < 1)   // compresseur Glue (Found / Bad Mood)
             {
-                const double over = std::max (cdb[c] - thr, 0.0);
-                double rate = rl[c] / ((1 + satk * over / 10) * (1 + memk * mem[c]));
-                if (tauC > 0) rate += over / tauC;
-                rate *= hold;
-                cdb[c] = std::max (cdb[c] - rate / sr, xdb);
+                const double xi = (1 - sp) * idb + sp * idbc[c];
+                const double xo = (1 - sp) * odb + sp * odbc[c];
+                const double xdb = (1 - rip) * xi + rip * xo;
+                if (xdb > cdb[c])
+                    cdb[c] += (xdb - cdb[c]) * att[c];
+                else
+                {
+                    const double over = std::max (cdb[c] - thr, 0.0);
+                    const double rate = rl[c] / ((1 + satk * over / 10) * (1 + memk * mem[c])) * hold;
+                    cdb[c] = std::max (cdb[c] - rate / sr, xdb);
+                }
+                grG[c] = std::min (std::max (cdb[c] - thr, 0.0) * slope, 60.0);
+                mem[c] += memc * (std::min (grG[c] / 20, 1.0) - mem[c]);
             }
-            const double gr = std::min (std::max (cdb[c] - thr, 0.0) * slope, 60.0);
-            mem[c] += memc * (std::min (gr / 20, 1.0) - mem[c]);
+            if (cm > 0)   // compresseur Clean (VCA)
+            {
+                const double xi = (1 - sp) * idbCm + sp * idbC[c];
+                const double xo = (1 - sp) * odbSm + sp * odbS[c];
+                const double xdb = (1 - ripCc) * xi + ripCc * xo;
+                if (xdb > cdbC[c])
+                    cdbC[c] += (xdb - cdbC[c]) * attCc[c];
+                else
+                {
+                    const double over = std::max (cdbC[c] - thrCc, 0.0);
+                    const double rate = (rlCc[c] + over / 0.25) * hold;   // release exponentiel
+                    cdbC[c] = std::max (cdbC[c] - rate / sr, xdb);
+                }
+                grC[c] = std::min (std::max (cdbC[c] - thrCc, 0.0) * slCc, 60.0);
+            }
+            const double gr = (1 - cm) * grG[c] + cm * grC[c];
+            if (cm > 0)
+            {
+                const double xs2 = std::clamp (drive * x[c] * std::pow (10.0, (makeup - gr) / 20) + bias, -20.0, 20.0);
+                ps[c] = (std::tanh (xs2) - tb) / (drive * nrm);
+            }
             const double tgt = gr;
             double g2;
             if (ph > 0)
             {
+                if (cm > 0 && tgt > sy[c])   // en Clean, le ressort suit les attaques et ne rebondit qu'au release
+                {
+                    sy[c] += cm * (tgt - sy[c]);
+                    if (sv[c] < 0) sv[c] *= 1 - cm;
+                }
                 const double acc = w[c] * w[c] * (tgt - sy[c]) - 2 * zeta * w[c] * sv[c];
                 sv[c] += acc / sr;
                 sy[c] += sv[c] / sr;
@@ -282,10 +314,10 @@ private:
     static constexpr double hthr = -55.0;
 
     double thr = -30, slope = 1, satk = 0, memk = 0, rip = 0, drive = 1, bias = 0, bits = 16, crush = 0;
-    double makeup = 0, hiE = 0, ph = 0.3, sg = 0, sp = 0.7, zeta = 1, crest = 18, dts = 0, tauC = 0, wg = 1;
+    double makeup = 0, hiE = 0, ph = 0.3, sg = 0, sp = 0.7, zeta = 1, crest = 18, wg = 1, cm = 0, thrCc = -20, slCc = 1, ripCc = 1;
     double memc = 0, lc = 1, tb = 0, nrm = 1, sa = 0, srl = 0, slc = 0, oa = 0, orl = 0, ga = 0, grl = 0;
     double la = 0, lrl = 0, lrm = 0, dk = 1, wet = 1, og = 1;
-    double att[2] {}, rl[2] {}, w[2] {};
+    double att[2] {}, rl[2] {}, w[2] {}, attCc[2] {}, rlCc[2] {};
     double kg = 0, gdrv = 1, gasym = 0, gtb = 0, gnrm = 1, gk = 1, lmc = 0;
     std::vector<double> sbuf[2];
     double ssum[2] {}, limean[2] {}, lmean[2] {};
@@ -293,6 +325,7 @@ private:
 
     double cdb[2] { -120, -120 }, mem[2] {}, sy[2] {}, sv[2] {}, p[2] {};
     double dx[2] {}, dy[2] {}, lp[2] {}, pwI[2] {};
+    double cdbC[2] { -120, -120 }, ps[2] {}, grG[2] {}, grC[2] {};
     double gsm[2] {}, sph = 0;
     double senv = -60, slong = -60, oenv = 0, genv = -120, lenv = 0, lrms = 0;
     double grMeter = 0;

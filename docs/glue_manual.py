@@ -36,8 +36,9 @@ m.table([
     ["Bad Mood (100)", "La version la plus destructrice : tassement caricatural qui suit l'enveloppe, son très graveleux."],
 ], [35, 135])
 m.p("En Clean, Glue joue le rôle du réglage Dynamics de la pédale Clean : 1:1 à zéro, environ 2:1 vers 25, limiteur en "
-    "feedback à 50, en feedforward à 75, puis « sag » au-delà, où les sons forts disparaissent et où il ne reste que les "
-    "queues.")
+    "feedback à 50, en feedforward à 75, puis inversion au-delà : les sons forts disparaissent et il ne reste que les "
+    "queues (la pédale appelle cette zone « sag », sans rapport avec le bouton Sag du plugin). Entre Clean et Found, "
+    "Mood fait un fondu entre les deux compresseurs.")
 
 m.h1("5. Les réglages")
 m.p("<b>Glue</b> règle le tassement. En Found et en Bad Mood, Glue à 50 (avec Grit à 0) correspond aux réglages mesurés sur "
@@ -45,12 +46,14 @@ m.p("<b>Glue</b> règle le tassement. En Found et en Bad Mood, Glue à 50 (avec 
     "d'Airwindows : les crêtes passent sous le niveau des sons faibles.")
 m.p("<b>Grit</b> est une saturation placée avant le compresseur : ce qu'elle ajoute est ensuite tassé et pompe avec le "
     "reste, sans ajouter de souffle. En Clean, c'est une saturation douce et symétrique ; en Found et en Bad Mood, elle "
-    "devient asymétrique et plus rugueuse, et rend le détecteur un peu plus nerveux. À 0 (par défaut), elle est coupée.")
+    "devient asymétrique et plus rugueuse, et rend le détecteur un peu plus nerveux. À 0 (par défaut), elle est coupée. "
+    "En Bad Mood, le mode sature déjà beaucoup : Grit y change surtout la densité, peu le caractère.")
 m.p("<b>Tone</b> règle le filtre passe-bas de sortie. En Found et Bad Mood, sa position centrale (environ 2 à 2,5 kHz) "
     "reproduit l'assombrissement mesuré sur les pédales ; en Clean, elle laisse passer tout le spectre ; vers 0, le son se ferme jusqu'à environ 800 Hz ; vers 100, il s'ouvre "
     "jusqu'à 18 kHz.")
 m.p("<b>Physics</b> (repris de la pédale Clean) place un ressort sur l'enveloppe. À 0, le gain suit exactement sa cible ; "
-    "plus haut, il la dépasse et oscille, jusqu'à un tremblement nerveux à 100.")
+    "plus haut, il la dépasse et oscille, jusqu'à un tremblement nerveux à 100. En Clean, il suit les attaques sans retard "
+    "et ne rebondit qu'au relâchement, pour garder le punch du compresseur.")
 m.p("<b>Sag</b> reprend le principe de PowerSag d'Airwindows : un réservoir, comme une alimentation de lampe, qui se "
     "remplit et se vide selon ce que l'on joue. Plein, il épaissit la forme d'onde ; quand on joue plus fort que la "
     "moyenne des dernières secondes, il se vide, affame la forme d'onde (le son s'amaigrit et crachote) et le volume "

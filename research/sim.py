@@ -6,7 +6,7 @@ from numba import njit
 QF=[-31.483,0.658,2.018,36.168,0.061,0.316,3.019,0.293,1.208,0.023,11.473,0.53,2121.074,1.536]
 QB=[-12.63,0.979,5.657,55.117,2.171,1.504,4.9,0.454,11.043,0.009,7.999,5.355,2259.905,39.953]
 MOODS=[0,25,50,75,100]; GLUES=[0,25,50,75,100]
-CT=[[2.4,6.9,19.3,19.2,30.0],[2.2,6.3,26.0,20.0,30.0],[3.0,7.2,12.7,22.7,30.0],[1.8,0.4,-1.3,2.1,6.6],[1.8,-0.8,5.6,7.9,10.1]]  # compensation (dB), plafonnée à 30
+CT=[[1.9, 7.8, 21.7, 22.4, 30.0], [2.8, 8.3, 21.1, 21.4, 30.0], [3.0, 7.2, 12.7, 22.7, 30.0], [1.8, 0.4, -1.3, 2.1, 6.6], [1.8, -0.8, 5.6, 7.9, 10.1]]  # compensation (dB), plafonnée à 30 ; lignes Clean recalées sur 3 sources
 
 def comp_db(mood,glue,CT=None):
     CT=CT if CT is not None else globals()['CT']
@@ -43,26 +43,28 @@ def params(glue=50,grit=0,mood=50,tone=50,physics=30,sag=0,spread=70,sr=44100,CT
     thrC=-10-20*lo
     attC=1.0; relC=30.0; satC=0.0; memC=0.0; memsC=1.0
     drC=0.3; biasC=0.0; bitsC=24.0; crC=0.0; lpC=18000.0; mkC=0.0
-    thr=lerp(thrG,thrC,c); slope=lerp(slG,slC,c); att=lerpl(attG,attC,c); rel=lerpl(relG,relC,c)
-    satk=lerp(satG,satC,c); memk=lerp(memG,memC,c); mems=lerpl(memsG,memsC,c); rip=lerp(ripG,ripC,c)
+    # chemin audio commun (interpolé) ; les détecteurs Glue et Clean restent séparés et leurs réductions de gain
+    # sont mélangées (fondu entre deux vrais compresseurs plutôt que mélange de paramètres incompatibles)
     drive=lerpl(drG,drC,c); bias=lerp(biasG,biasC,c); bits=lerp(bitsG,bitsC,c); crush=lerp(crG,crC,c)
     lpf0=lerpl(lpG,lpC,c); makeup=lerp(mkG,mkC,c); hiE=hi*(1-c)
     t=tone/100; lpf=lpf0*(800/lpf0)**(1-2*t) if t<0.5 else lpf0*(18000/lpf0)**(2*t-1); lpf=min(lpf,0.45*sr)
     # Grit (pré) : saturation avant le compresseur ; douce et symétrique en Clean, asymétrique en Found/Bad
     gdrv=1+6*k**1.5; gasym=0.25*k*(1-c)
-    ph=physics/100*(1-c*ripC); sg=sag/100; sp=spread/100   # pas de ressort dans la boucle feedback de Clean
+    ph=physics/100; sg=sag/100; sp=spread/100
     wg=comp_db(mood,glue,CT)+sg*5.0   # Sag compensé en volume
     tauC=0.25*c                 # release exponentiel (s) en Clean
     hthr=-55.0                  # seuil du maintien (dBFS, crête)
     crest=lerp(18.0,9.0,c)      # limiteur : discret en Found/Bad, plus présent en Clean
     dts=1.0*c                   # lissage du détecteur (ms) : seulement en Clean
-    return np.array([thr,slope,att,rel,satk,memk,mems,rip,drive,bias,bits,crush,lpf,makeup,hiE,wg,
-                     ph,2+6*ph,1-0.92*ph,sg,sp,crest,dts,hthr,tauC,k,gdrv,gasym,3.0*c])
+    return np.array([thrG,slG,attG,relG,satG,memG,memsG,ripG,drive,bias,bits,crush,lpf,makeup,hiE,wg,
+                     ph,2+6*ph,1-0.92*ph,sg,sp,crest,1.0,hthr,0.25,k,gdrv,gasym,3.0*c,
+                     c,thrC,slC,attC,relC,ripC])
 
 @njit(cache=True)
 def run(x,sr,p):
     (thr,slope,attms,rel,satk,memk,mems,rip,drive,bias,bits,crush,lpf,makeup,hi,wgdb,
-     ph,sfreq,zeta,sg,sp,crest,dts,hthr,tauC,kg,gdrv,gasym,gsms)=p
+     ph,sfreq,zeta,sg,sp,crest,dts,hthr,tauC,kg,gdrv,gasym,gsms,
+     cm,thrC,slC,attCms,relC,ripC)=p
     memc=1-math.exp(-1/(mems*sr)); lc=1-math.exp(-2*math.pi*lpf/sr)
     tb=math.tanh(bias); nrm=1-tb*tb; wg=10**(wgdb/20)
     sa=1-math.exp(-1/(0.02*sr)); srl=1-math.exp(-1/(0.25*sr)); slc=1-math.exp(-1/(3.0*sr))
@@ -72,8 +74,11 @@ def run(x,sr,p):
     # décalages gauche/droite (Spread)
     fa=np.array([1-0.1*sp,1+0.1*sp]); fr=np.array([1+0.15*sp,1-0.15*sp]); fw=np.array([1+0.12*sp,1-0.12*sp])
     att=np.zeros(2); rl=np.zeros(2); w=np.zeros(2)
+    attC=np.zeros(2); rlC=np.zeros(2)
     for c in range(2):
         att[c]=1-math.exp(-1/(attms*fa[c]*1e-3*sr)); rl[c]=rel*fr[c]; w[c]=2*math.pi*sfreq*fw[c]
+        attC[c]=1-math.exp(-1/(attCms*fa[c]*1e-3*sr)); rlC[c]=relC*fr[c]
+    cdbC=np.full(2,-120.0); ps=np.zeros(2); idbC=np.zeros(2); odbS=np.zeros(2); grG=np.zeros(2); grC=np.zeros(2)
     n=x.shape[0]; y=np.zeros_like(x); grs=np.zeros(n)
     cdb=np.full(2,-120.0); mem=np.zeros(2); sy=np.zeros(2); sv=np.zeros(2); p=np.zeros(2)
     dx=np.zeros(2); dy=np.zeros(2); lp=np.zeros(2); v=np.zeros(2); ge=np.zeros(2); idbc=np.zeros(2); odbc=np.zeros(2)
@@ -88,32 +93,50 @@ def run(x,sr,p):
         for c in range(2):
             xs[c]=(math.tanh(gdrv*x[i,c]+gasym)-gtb)/gnrm if kg>0 else x[i,c]
         for c in range(2):
-            pw[c]+=dk*(xs[c]*xs[c]-pw[c]); pw[2+c]+=dk*(p[c]*p[c]-pw[2+c])
-            idbc[c]=10*math.log10(pw[c]*(1+dts*0.0)+1e-18) + (3.0 if dts>0 else 0.0)
+            idbc[c]=10*math.log10(xs[c]*xs[c]+1e-18)                    # détecteur Glue : instantané
             odbc[c]=20*math.log10(abs(p[c])+1e-9)+makeup
+            if cm>0:
+                pw[c]+=dk*(xs[c]*xs[c]-pw[c])                             # détecteur Clean : RMS 1 ms
+                idbC[c]=10*math.log10(pw[c]+1e-18)+3.0
+                odbS[c]=20*math.log10(abs(ps[c])+1e-9)+makeup              # boucle feedback sur le signal sans ressort
         idb=max(idbc[0],idbc[1]); odb=max(odbc[0],odbc[1])
+        idbCm=max(idbC[0],idbC[1]); odbSm=max(odbS[0],odbS[1])
         # Sag (commun)
         sidb=max(idb,-60.0)
         senv+=(sidb-senv)*(sa if sidb>senv else srl)
         slong+=slc*(sidb-slong)
         # Gate discret contre le souffle (commun)
         genv+=(idb-genv)*(ga if idb>genv else grl)
+        hold=min(max((genv-hthr)/10,0.0),1.0)   # dans le silence, le gain arrête de remonter
         for c in range(2):
-            xi=(1-sp)*idb+sp*idbc[c]; xo=(1-sp)*odb+sp*odbc[c]
-            xdb=(1-rip)*xi+rip*xo
-            if xdb>cdb[c]: cdb[c]+=(xdb-cdb[c])*att[c]
-            else:
-                over=max(cdb[c]-thr,0.0)
-                # dans le silence, le gain arrête de remonter (pas de souffle qui monte)
-                hold=min(max((genv-hthr)/10,0.0),1.0)
-                rate=rl[c]/((1+satk*over/10)*(1+memk*mem[c]))
-                if tauC>0: rate+=over/tauC
-                rate*=hold
-                cdb[c]=max(cdb[c]-rate/sr,xdb)
-            gr=min(max(cdb[c]-thr,0.0)*slope,60.0)
-            mem[c]+=memc*(min(gr/20,1.0)-mem[c])
+            gr=0.0
+            if cm<1:   # compresseur Glue (Found/Bad)
+                xi=(1-sp)*idb+sp*idbc[c]; xo=(1-sp)*odb+sp*odbc[c]
+                xdb=(1-rip)*xi+rip*xo
+                if xdb>cdb[c]: cdb[c]+=(xdb-cdb[c])*att[c]
+                else:
+                    over=max(cdb[c]-thr,0.0)
+                    rate=rl[c]/((1+satk*over/10)*(1+memk*mem[c]))*hold
+                    cdb[c]=max(cdb[c]-rate/sr,xdb)
+                grG[c]=min(max(cdb[c]-thr,0.0)*slope,60.0)
+                mem[c]+=memc*(min(grG[c]/20,1.0)-mem[c])
+            if cm>0:   # compresseur Clean (VCA)
+                xi=(1-sp)*idbCm+sp*idbC[c]; xo=(1-sp)*odbSm+sp*odbS[c]
+                xdb=(1-ripC)*xi+ripC*xo
+                if xdb>cdbC[c]: cdbC[c]+=(xdb-cdbC[c])*attC[c]
+                else:
+                    over=max(cdbC[c]-thrC,0.0)
+                    rate=(rlC[c]+over/tauC)*hold
+                    cdbC[c]=max(cdbC[c]-rate/sr,xdb)
+                grC[c]=min(max(cdbC[c]-thrC,0.0)*slC,60.0)
+            gr=(1-cm)*grG[c]+cm*grC[c]
+            if cm>0:
+                ps[c]=(math.tanh(min(max(drive*xs[c]*10**((makeup-gr)/20)+bias,-20.0),20.0))-tb)/(drive*nrm)
             tgt=gr
             if ph>0:
+                if cm>0 and tgt>sy[c]:            # en Clean, le ressort suit les attaques et ne rebondit qu'au release
+                    sy[c]+=cm*(tgt-sy[c])
+                    if sv[c]<0: sv[c]*=1-cm
                 acc=w[c]*w[c]*(tgt-sy[c])-2*zeta*w[c]*sv[c]; sv[c]+=acc/sr; sy[c]+=sv[c]/sr
                 g2=max(sy[c],-6.0)
             else:

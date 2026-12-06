@@ -26,6 +26,8 @@ out_pin:right output
 cdbL = cdbR = -120; memL = memR = 0; syL = syR = svL = svR = 0; pL = pR = 0;
 dxL = dxR = dyL = dyR = lpL = lpR = 0; pwL = pwR = 0;
 senv = slong = -60; oenv = 0; genv = -120; lenv = 0; lrms = 0;
+cdbCL = cdbCR = -120; psL = psR = 0; grGL = grGR = grCL = grCR = 0;
+idbC = odbS = idbCL = idbCR = odbSL = odbSR = -180;
 hthr = -55; gsmL = gsmR = 0;
 // Sag : fenêtres glissantes (60 ms) gauche / droite
 nwin = max(1, floor(0.06*srate)); SBL = 1000; SBR = 30000; bpos = 0;
@@ -40,8 +42,8 @@ QF[7]=0.293; QF[8]=1.208; QF[9]=0.023; QF[10]=11.473; QF[11]=0.53; QF[12]=2121.0
 QB[0]=-12.63; QB[1]=0.979; QB[2]=5.657; QB[3]=55.117; QB[4]=2.171; QB[5]=1.504; QB[6]=4.9;
 QB[7]=0.454; QB[8]=11.043; QB[9]=0.009; QB[10]=7.999; QB[11]=5.355; QB[12]=2259.905; QB[13]=39.953;
 // compensation de volume (dB) : mood {0,25,50,75,100} x glue {0,25,50,75,100}
-CT[0]=2.4;  CT[1]=6.9;  CT[2]=19.3;  CT[3]=19.2;  CT[4]=30.0;
-CT[5]=2.2;  CT[6]=6.3;  CT[7]=26.0;  CT[8]=20.0;  CT[9]=30.0;
+CT[0]=1.9;  CT[1]=7.8;  CT[2]=21.7;  CT[3]=22.4;  CT[4]=30.0;
+CT[5]=2.8;  CT[6]=8.3;  CT[7]=21.1;  CT[8]=21.4;  CT[9]=30.0;
 CT[10]=3.0; CT[11]=7.2; CT[12]=12.7; CT[13]=22.7; CT[14]=30.0;
 CT[15]=1.8; CT[16]=0.4; CT[17]=-1.3; CT[18]=2.1;  CT[19]=6.6;
 CT[20]=1.8; CT[21]=-0.8; CT[22]=5.6; CT[23]=7.9;  CT[24]=10.1;
@@ -104,14 +106,9 @@ ripC = 1 - ffm;
 slC = (ffm <= 0 ? 9*pow(lo, 3.2) : 1/(1 - ripC + ripC/9)) + 3*pow(sgc, 1.5);
 thrC = -10 - 20*lo;
 
-thr = lerp(thrG, thrC, cc);
-slope = lerp(slG, slC, cc);
-attms = lerpl(attG, 1, cc);
-rel = lerpl(relG, 30, cc);
-satk = lerp(satG, 0, cc);
-memk = lerp(memG, 0, cc);
-mems = lerpl(memsG, 1, cc);
-rip = lerp(ripG, ripC, cc);
+// Deux compresseurs séparés (Glue et Clean) dont les réductions de gain sont mélangées par Mood ;
+// seul le chemin audio (saturation, résolution, filtre, makeup) est interpolé.
+thr = thrG; slope = slG; attms = attG; rel = relG; satk = satG; memk = memG; mems = memsG; rip = ripG;
 drive = lerpl(drG, 0.3, cc);
 bias = lerp(biasG, 0, cc);
 bits = lerp(bitsG, 24, cc);
@@ -124,12 +121,10 @@ t = tone/100;
 lpf = t < 0.5 ? lpf0*pow(800/lpf0, 1 - 2*t) : lpf0*pow(18000/lpf0, 2*t - 1);
 lpf = min(lpf, 0.45*srate);
 
-ph = physics/100*(1 - cc*ripC);   // pas de ressort dans la boucle feedback de Clean
+ph = physics/100;
 sg = sag/100; sp = spread/100;
 sfreq = 2 + 6*ph; zeta = 1 - 0.92*ph;
 crest = lerp(18, 9, cc);
-dts = 1*cc;
-tauC = 0.25*cc;                   // release exponentiel en Clean
 
 // Grit (pré) : saturation avant le compresseur ; douce et symétrique en Clean, asymétrique en Found/Bad
 gdrv = 1 + 6*pow(k, 1.5); gasym = 0.25*k*(1 - cc);
@@ -150,13 +145,14 @@ sa = 1 - exp(-1/(0.02*srate)); srl = 1 - exp(-1/(0.25*srate)); slc = 1 - exp(-1/
 oa = 1 - exp(-1/(0.005*srate)); orl = 1 - exp(-1/(0.08*srate));
 ga = 1 - exp(-1/(0.001*srate)); grl = 1 - exp(-1/(0.08*srate));
 la = 1 - exp(-1/(0.0002*srate)); lrl = 1 - exp(-1/(0.06*srate)); lrm = 1 - exp(-1/(0.3*srate));
-dk = dts > 0 ? 1 - exp(-1/(dts*0.001*srate)) : 1;
-off = dts > 0 ? 3 : 0;
+dk = 1 - exp(-1/(0.001*srate));   // détecteur Clean : RMS 1 ms
 
 // décalages gauche/droite (Spread)
 attL = 1 - exp(-1/(attms*(1 - 0.1*sp)*0.001*srate));
 attR = 1 - exp(-1/(attms*(1 + 0.1*sp)*0.001*srate));
 rlL = rel*(1 + 0.15*sp); rlR = rel*(1 - 0.15*sp);
+attCL = 1 - exp(-1/((1 - 0.1*sp)*0.001*srate)); attCR = 1 - exp(-1/((1 + 0.1*sp)*0.001*srate));
+rlCL = 30*(1 + 0.15*sp); rlCR = 30*(1 - 0.15*sp);
 wL = 2*$pi*sfreq*(1 + 0.12*sp); wR = 2*$pi*sfreq*(1 - 0.12*sp);
 
 wet = mix/100;
@@ -169,10 +165,15 @@ k > 0 ? (
   xR = (th(gdrv*dryR + gasym) - gtb)/gnrm;
 ) : ( xL = dryL; xR = dryR; );
 
-pwL += dk*(xL*xL - pwL); pwR += dk*(xR*xR - pwR);
-idbL = 10*log10(pwL + 1e-18) + off; idbR = 10*log10(pwR + 1e-18) + off;
+idbL = 10*log10(xL*xL + 1e-18); idbR = 10*log10(xR*xR + 1e-18);        // détecteur Glue : instantané
 odbL = 20*log10(abs(pL) + 1e-9) + makeup; odbR = 20*log10(abs(pR) + 1e-9) + makeup;
 idb = max(idbL, idbR); odb = max(odbL, odbR);
+cc > 0 ? (
+  pwL += dk*(xL*xL - pwL); pwR += dk*(xR*xR - pwR);                      // détecteur Clean : RMS 1 ms
+  idbCL = 10*log10(pwL + 1e-18) + 3; idbCR = 10*log10(pwR + 1e-18) + 3;
+  odbSL = 20*log10(abs(psL) + 1e-9) + makeup; odbSR = 20*log10(abs(psR) + 1e-9) + makeup;  // boucle sans ressort
+  idbC = max(idbCL, idbCR); odbS = max(odbSL, odbSR);
+);
 
 // Sag (commun)
 sidb = max(idb, -60);
@@ -184,20 +185,29 @@ genv += (idb - genv)*(idb > genv ? ga : grl);
 hold = clamp((genv - hthr)/10, 0, 1);
 
 // --- canal gauche
-xdb = (1 - rip)*((1 - sp)*idb + sp*idbL) + rip*((1 - sp)*odb + sp*odbL);
-xdb > cdbL ? (
-  cdbL += (xdb - cdbL)*attL;
-) : (
-  over = max(cdbL - thr, 0);
-  rate = rlL/((1 + satk*over/10)*(1 + memk*memL));
-  tauC > 0 ? rate += over/tauC;
-  rate *= hold;
-  cdbL = max(cdbL - rate/srate, xdb);
+cc < 1 ? (   // compresseur Glue (Found / Bad Mood)
+  xdb = (1 - rip)*((1 - sp)*idb + sp*idbL) + rip*((1 - sp)*odb + sp*odbL);
+  xdb > cdbL ? ( cdbL += (xdb - cdbL)*attL; ) : (
+    over = max(cdbL - thr, 0);
+    rate = rlL/((1 + satk*over/10)*(1 + memk*memL))*hold;
+    cdbL = max(cdbL - rate/srate, xdb);
+  );
+  grGL = min(max(cdbL - thr, 0)*slope, 60);
+  memL += memc*(min(grGL/20, 1) - memL);
 );
-gr = min(max(cdbL - thr, 0)*slope, 60);
-memL += memc*(min(gr/20, 1) - memL);
-tgt = gr;
+cc > 0 ? (   // compresseur Clean (VCA)
+  xdb = (1 - ripC)*((1 - sp)*idbC + sp*idbCL) + ripC*((1 - sp)*odbS + sp*odbSL);
+  xdb > cdbCL ? ( cdbCL += (xdb - cdbCL)*attCL; ) : (
+    over = max(cdbCL - thrC, 0);
+    rate = (rlCL + over/0.25)*hold;
+    cdbCL = max(cdbCL - rate/srate, xdb);
+  );
+  grCL = min(max(cdbCL - thrC, 0)*slC, 60);
+);
+tgt = (1 - cc)*grGL + cc*grCL;
+cc > 0 ? psL = sat(xL*10^((makeup - tgt)/20));
 ph > 0 ? (
+  cc > 0 && tgt > syL ? ( syL += cc*(tgt - syL); svL < 0 ? svL *= 1 - cc; );   // Clean : suit les attaques
   acc = wL*wL*(tgt - syL) - 2*zeta*wL*svL; svL += acc/srate; syL += svL/srate;
   g2 = max(syL, -6);
 ) : ( syL = tgt; svL = 0; g2 = tgt; );
@@ -206,20 +216,29 @@ vL = sat(xL*10^((makeup - geL)/20));
 pL = vL;
 
 // --- canal droit
-xdb = (1 - rip)*((1 - sp)*idb + sp*idbR) + rip*((1 - sp)*odb + sp*odbR);
-xdb > cdbR ? (
-  cdbR += (xdb - cdbR)*attR;
-) : (
-  over = max(cdbR - thr, 0);
-  rate = rlR/((1 + satk*over/10)*(1 + memk*memR));
-  tauC > 0 ? rate += over/tauC;
-  rate *= hold;
-  cdbR = max(cdbR - rate/srate, xdb);
+cc < 1 ? (
+  xdb = (1 - rip)*((1 - sp)*idb + sp*idbR) + rip*((1 - sp)*odb + sp*odbR);
+  xdb > cdbR ? ( cdbR += (xdb - cdbR)*attR; ) : (
+    over = max(cdbR - thr, 0);
+    rate = rlR/((1 + satk*over/10)*(1 + memk*memR))*hold;
+    cdbR = max(cdbR - rate/srate, xdb);
+  );
+  grGR = min(max(cdbR - thr, 0)*slope, 60);
+  memR += memc*(min(grGR/20, 1) - memR);
 );
-gr = min(max(cdbR - thr, 0)*slope, 60);
-memR += memc*(min(gr/20, 1) - memR);
-tgt = gr;
+cc > 0 ? (
+  xdb = (1 - ripC)*((1 - sp)*idbC + sp*idbCR) + ripC*((1 - sp)*odbS + sp*odbSR);
+  xdb > cdbCR ? ( cdbCR += (xdb - cdbCR)*attCR; ) : (
+    over = max(cdbCR - thrC, 0);
+    rate = (rlCR + over/0.25)*hold;
+    cdbCR = max(cdbCR - rate/srate, xdb);
+  );
+  grCR = min(max(cdbCR - thrC, 0)*slC, 60);
+);
+tgt = (1 - cc)*grGR + cc*grCR;
+cc > 0 ? psR = sat(xR*10^((makeup - tgt)/20));
 ph > 0 ? (
+  cc > 0 && tgt > syR ? ( syR += cc*(tgt - syR); svR < 0 ? svR *= 1 - cc; );
   acc = wR*wR*(tgt - syR) - 2*zeta*wR*svR; svR += acc/srate; syR += svR/srate;
   g2 = max(syR, -6);
 ) : ( syR = tgt; svR = 0; g2 = tgt; );
