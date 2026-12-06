@@ -16,6 +16,7 @@ GlueProcessor::GlueProcessor()
     pPhys = apvts.getRawParameterValue ("physics");
     pSag  = apvts.getRawParameterValue ("sag");
     pSpread = apvts.getRawParameterValue ("spread");
+    pBypass = apvts.getRawParameterValue ("bypass");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout GlueProcessor::createLayout()
@@ -34,6 +35,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout GlueProcessor::createLayout(
     v.push_back (std::make_unique<P> (ID { "physics", 1 }, "Physics", pct, 30.0f));
     v.push_back (std::make_unique<P> (ID { "sag", 1 }, "Sag", pct, 0.0f));
     v.push_back (std::make_unique<P> (ID { "spread", 1 }, "Spread", pct, 70.0f));
+    v.push_back (std::make_unique<juce::AudioParameterBool> (ID { "bypass", 1 }, "Bypass", false));
     return { v.begin(), v.end() };
 }
 
@@ -45,8 +47,11 @@ bool GlueProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
     return layouts.getMainInputChannelSet() == out;
 }
 
-void GlueProcessor::prepareToPlay (double sampleRate, int)
+void GlueProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    bypassStep = (float) (1.0 / (0.02 * sampleRate));
+    bypassMix = *pBypass > 0.5f ? 1.0f : 0.0f;
+    dryCopy.setSize (2, juce::jmax (1, samplesPerBlock));
     for (auto* s : { &sGlue, &sGrit, &sMood, &sTone, &sMix, &sOut, &sPhys, &sSag, &sSpread })
         s->reset (sampleRate, 0.05);
     sGlue.setCurrentAndTargetValue (*pGlue);
@@ -76,6 +81,15 @@ void GlueProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     float* L = buffer.getWritePointer (0);
     float* R = nch > 1 ? buffer.getWritePointer (1) : nullptr;
 
+    // bypass: the DSP keeps running (no stale state on return), the output crossfades to the dry input
+    const bool byp = *pBypass > 0.5f;
+    const bool fading = byp || bypassMix > 0.0f;
+    if (fading)
+    {
+        if (dryCopy.getNumSamples() < n) dryCopy.setSize (2, n, false, false, true);   // host exceeded its block size
+        for (int c = 0; c < juce::jmin (2, nch); ++c) dryCopy.copyFrom (c, 0, buffer, c, 0, n);
+    }
+
     constexpr int sub = 32;   // les coefficients sont recalculés tous les 32 échantillons
     double maxGr = 0;
     for (int start = 0; start < n; start += sub)
@@ -102,6 +116,17 @@ void GlueProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
             if (R) R[i] = r;
             maxGr = std::max (maxGr, dsp.getGainReductionDb());
         }
+    }
+    if (fading)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            bypassMix = juce::jlimit (0.0f, 1.0f, bypassMix + (byp ? bypassStep : -bypassStep));
+            if (bypassMix <= 0.0f) continue;
+            L[i] += (dryCopy.getSample (0, i) - L[i]) * bypassMix;
+            if (R) R[i] += (dryCopy.getSample (1, i) - R[i]) * bypassMix;
+        }
+        if (byp && bypassMix >= 1.0f) maxGr = 0;
     }
     grMeterDb.store ((float) maxGr);
 }

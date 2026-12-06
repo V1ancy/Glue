@@ -304,6 +304,14 @@ public:
         l = (float) (og * (wet * o[0] * lg + (1 - wet) * dry[0]));
         r = (float) (og * (wet * o[1] * lg + (1 - wet) * dry[1]));
         grMeter = std::max (gmax, 0.0);
+
+        // sécurité : un NaN / inf venu d'un plugin en amont bloquerait le condensateur pour toujours.
+        // On coupe l'échantillon et on repart à zéro.
+        if (! std::isfinite (l) || ! std::isfinite (r) || ! std::isfinite (lenv + lrms + lp[0] + lp[1]))
+        {
+            reset();
+            l = r = 0.0f;
+        }
     }
 
     double getGainReductionDb() const { return grMeter; }

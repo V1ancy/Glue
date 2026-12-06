@@ -36,6 +36,7 @@ public:
     std::atomic<float> grMeterDb { 0.0f };
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    juce::AudioProcessorParameter* getBypassParameter() const override { return apvts.getParameter ("bypass"); }
 
 private:
     dviance::GlueDSP dsp;
@@ -45,6 +46,9 @@ private:
     std::atomic<float>* pMix = nullptr;  std::atomic<float>* pOut = nullptr;
     std::atomic<float>* pPhys = nullptr; std::atomic<float>* pSag = nullptr;
     std::atomic<float>* pSpread = nullptr;
+    std::atomic<float>* pBypass = nullptr;
+    float bypassMix = 0.0f, bypassStep = 0.001f;   // 1 = dry, 20 ms fade (no click on DAW bypass)
+    juce::AudioBuffer<float> dryCopy;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GlueProcessor)
 };

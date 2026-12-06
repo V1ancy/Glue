@@ -274,3 +274,16 @@ lim = lenv > 1 ? 1/lenv : 1;
 
 spl0 = og*(wet*oL*lim + (1 - wet)*dryL);
 spl1 = og*(wet*oR*lim + (1 - wet)*dryR);
+
+// sécurité : un NaN / inf venu d'un plugin en amont bloquerait le condensateur pour toujours.
+// (x == x) est faux pour NaN et pour inf - inf : on coupe l'échantillon et on repart à zéro.
+chk = spl0 + spl1 + lenv + lrms + lpL + lpR;
+!(chk - chk == 0) ? (
+  cdbL = cdbR = -120; memL = memR = 0; syL = syR = svL = svR = 0; pL = pR = 0;
+  dxL = dxR = dyL = dyR = lpL = lpR = 0; pwL = pwR = 0;
+  genv = -120; lenv = 0; lrms = 0;
+  cdbCL = cdbCR = -120; psL = psR = 0; grGL = grGR = grCL = grCR = 0; gsmL = gsmR = 0;
+  memset(SBL, 0, nwin); memset(SBR, 0, nwin); bpos = 0;
+  sL.ssum = sR.ssum = 0; sL.lim = sR.lim = 0; sL.lm = sR.lm = 0;
+  spl0 = spl1 = 0;
+);
