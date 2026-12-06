@@ -86,8 +86,8 @@ GlueEditor::GlueEditor (GlueProcessor& p) : AudioProcessorEditor (&p), proc (p)
 {
     const char* ids[]   = { "glue", "grit", "mood", "sag", "tone", "physics", "mix", "output", "spread" };
     const char* names[] = { "GLUE", "GRIT", "MOOD", "SAG", "TONE", "PHYSICS", "MIX", "OUTPUT", "SPREAD" };
-    const char* subs[]  = { "SQUASH", "GRAIN", "CLEAN > BAD", "COLLAPSE", "DARKNESS", "SPRING", "BLEND", "LEVEL", "L / R" };
-    const double defaults[] = { 50, 50, 50, 0, 50, 30, 100, 0, 70 };
+    const char* subs[]  = { "SQUASH", "PRE DRIVE", "CLEAN > BAD", "COLLAPSE", "DARKNESS", "SPRING", "BLEND", "LEVEL", "L / R" };
+    const double defaults[] = { 50, 0, 50, 0, 50, 30, 100, 0, 70 };
 
     for (size_t i = 0; i < knobs.size(); ++i)
     {
@@ -275,7 +275,7 @@ void GlueEditor::paint (juce::Graphics& g)
     g.drawText ("GLUE", sun.withSizeKeepingCentre (body.getWidth(), 60.0f), juce::Justification::centred);
     g.setColour (ink.withAlpha (0.75f));
     g.setFont (labelFont (11.0f, true));
-    g.drawText ("DVIANCE", juce::Rectangle<float> (body.getX(), body.getBottom() - 28.0f, body.getWidth(), 16.0f),
+    g.drawText ("DIETCOKE AUDIO", juce::Rectangle<float> (body.getX(), body.getBottom() - 28.0f, body.getWidth(), 16.0f),
                 juce::Justification::centred);
 }
 

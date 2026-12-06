@@ -8,7 +8,7 @@ desc:Glue
 // Sag : effondrement façon tube. Spread : détecteurs gauche/droite décalés. Limiteur discret.
 
 slider1:glue=50<0,100,0.1>Glue
-slider2:grit=50<0,100,0.1>Grit
+slider2:grit=0<0,100,0.1>Grit (pré)
 slider3:mood=50<0,100,0.1>Mood (Clean > Found > Bad)
 slider4:mix=100<0,100,0.1>Mix (%)
 slider5:outdb=0<-24,12,0.1>Output (dB)
@@ -26,7 +26,7 @@ out_pin:right output
 cdbL = cdbR = -120; memL = memR = 0; syL = syR = svL = svR = 0; pL = pR = 0;
 dxL = dxR = dyL = dyR = lpL = lpR = 0; pwL = pwR = 0;
 senv = slong = -60; oenv = 0; genv = -120; lenv = 0; lrms = 0;
-hthr = -62;
+hthr = -55; gsmL = gsmR = 0; sph = 0;
 
 // Found -> Bad Mood (thr, slope, att_ms, rel_dbps, sat_k, mem_k, mem_s, rip, drive, bias, bits, crush, lpf, makeup)
 QF = 0; QB = 16; CT = 32;
@@ -35,11 +35,11 @@ QF[7]=0.293; QF[8]=1.208; QF[9]=0.023; QF[10]=11.473; QF[11]=0.53; QF[12]=2121.0
 QB[0]=-12.63; QB[1]=0.979; QB[2]=5.657; QB[3]=55.117; QB[4]=2.171; QB[5]=1.504; QB[6]=4.9;
 QB[7]=0.454; QB[8]=11.043; QB[9]=0.009; QB[10]=7.999; QB[11]=5.355; QB[12]=2259.905; QB[13]=39.953;
 // compensation de volume (dB) : mood {0,25,50,75,100} x glue {0,25,50,75,100}
-CT[0]=2.4;  CT[1]=6.6;  CT[2]=17.7;  CT[3]=19.2;  CT[4]=30.0;
-CT[5]=2.2;  CT[6]=6.3;  CT[7]=22.6;  CT[8]=17.7;  CT[9]=30.0;
-CT[10]=3.0; CT[11]=7.0; CT[12]=11.1; CT[13]=18.4; CT[14]=27.0;
-CT[15]=1.8; CT[16]=0.5; CT[17]=1.1;  CT[18]=5.5;  CT[19]=10.6;
-CT[20]=1.8; CT[21]=-0.8; CT[22]=5.1; CT[23]=8.0;  CT[24]=10.2;
+CT[0]=2.4;  CT[1]=6.9;  CT[2]=19.3;  CT[3]=19.2;  CT[4]=30.0;
+CT[5]=2.2;  CT[6]=6.3;  CT[7]=26.0;  CT[8]=20.0;  CT[9]=30.0;
+CT[10]=3.0; CT[11]=7.2; CT[12]=12.7; CT[13]=22.7; CT[14]=30.0;
+CT[15]=1.8; CT[16]=0.4; CT[17]=-1.3; CT[18]=2.1;  CT[19]=6.6;
+CT[20]=1.8; CT[21]=-0.8; CT[22]=5.6; CT[23]=7.9;  CT[24]=10.1;
 
 function th(x) local(e2)
 (
@@ -65,10 +65,10 @@ thrG = L(0) - 40*min(g, 0) - 10*hi;
 slG = L(1) + (1.2 - L(1))*hi;
 attG = G(2); relG = G(3)*(1 + hi);
 satG = L(4)*(1 - hi) + 0.5*hi; memG = L(5)*(1 - hi) + 0.5*hi; memsG = G(6);
-ripG = clamp(L(7)*2*k, 0, 0.9)*gf;
+ripG = min(L(7)*gf*(1 + 0.3*k), 0.6);      // propre au mode, Grit en ajoute
 drG = (1 + (G(8) - 1)*gf)*pow(2, 1.5*max(g, 0));
-biasG = min(max(L(9), 0.03)*4*k, 0.6)*gf;
-bitsG = 16 - (16 - (L(10) - 6*(k - 0.5)))*gf;
+biasG = min(max(L(9), 0.03)*2, 0.6)*gf;     // asymétrie propre au mode
+bitsG = 16 - (16 - L(10))*gf;               // Grit n'ajoute plus de bruit
 crG = L(11)*gf*(1 + 0.5*hi);
 lpG = G(12); mkG = L(13)*gf;
 
@@ -107,12 +107,18 @@ crest = lerp(18, 9, cc);
 dts = 1*cc;
 tauC = 0.25*cc;                   // release exponentiel en Clean
 
+// Grit (pré) : saturation avant le compresseur ; douce et symétrique en Clean, asymétrique en Found/Bad
+gdrv = 1 + 6*pow(k, 1.5); gasym = 0.25*k*(1 - cc);
+gtb = th(gasym); gnrm = gdrv*(1 - gtb*gtb);
+gk = cc > 0 ? 1 - exp(-1/(3*cc*0.001*srate)) : 1;   // lissage du gain en Clean
+sinc = 2*$pi*6.5/srate;
+
 // compensation bilinéaire
 mi = min(mood/25, 3.999); gi = min(glue/25, 3.999);
 ii = floor(mi); jj = floor(gi); fm = mi - ii; fg = gi - jj;
 ca = CT[ii*5+jj] + (CT[ii*5+jj+1] - CT[ii*5+jj])*fg;
 cb = CT[(ii+1)*5+jj] + (CT[(ii+1)*5+jj+1] - CT[(ii+1)*5+jj])*fg;
-wg = 10^((ca + (cb - ca)*fm)/20);
+wg = 10^((ca + (cb - ca)*fm + sg*(5.5 + 5.5*(1 - abs(mood - 50)/50)))/20);   // Sag compensé
 
 memc = 1 - exp(-1/(mems*srate));
 lc = 1 - exp(-2*$pi*lpf/srate);
@@ -134,7 +140,11 @@ wet = mix/100;
 og = 10^(outdb/20);
 
 @sample
-xL = spl0; xR = spl1;
+dryL = spl0; dryR = spl1;
+k > 0 ? (
+  xL = (th(gdrv*dryL + gasym) - gtb)/gnrm;
+  xR = (th(gdrv*dryR + gasym) - gtb)/gnrm;
+) : ( xL = dryL; xR = dryR; );
 
 pwL += dk*(xL*xL - pwL); pwR += dk*(xR*xR - pwR);
 idbL = 10*log10(pwL + 1e-18) + off; idbR = 10*log10(pwR + 1e-18) + off;
@@ -145,8 +155,9 @@ idb = max(idbL, idbR); odb = max(odbL, odbR);
 sidb = max(idb, -60);
 senv += (sidb - senv)*(sidb > senv ? sa : srl);
 slong += slc*(sidb - slong);
-sagd = sg*clamp((senv - slong)/12 + 0.3, 0, 1);
-sagdb = -20*log10(1 - 0.6*sagd);
+sagd = sg*clamp((senv - slong)/6, 0, 1);    // seulement quand on joue plus fort que la moyenne
+sagdb = -20*log10(1 - 0.85*sagd);
+sph += sinc; sph > 2*$pi ? sph -= 2*$pi;
 
 // maintien dans le silence (le gain ne remonte pas, pas de souffle qui monte)
 genv += (idb - genv)*(idb > genv ? ga : grl);
@@ -165,11 +176,12 @@ xdb > cdbL ? (
 );
 gr = min(max(cdbL - thr, 0)*slope, 60);
 memL += memc*(min(gr/20, 1) - memL);
-tgt = gr + sagdb;
+tgt = gr + sagdb + 6*sagd*sin(sph);          // + vacillement ~6,5 Hz
 ph > 0 ? (
   acc = wL*wL*(tgt - syL) - 2*zeta*wL*svL; svL += acc/srate; syL += svL/srate;
-  geL = max(syL, -6);
-) : ( syL = tgt; svL = 0; geL = tgt; );
+  g2 = max(syL, -6);
+) : ( syL = tgt; svL = 0; g2 = tgt; );
+gsmL += gk*(g2 - gsmL); geL = gsmL;
 vL = sat(xL*10^((makeup - geL)/20));
 pL = vL;
 
@@ -186,11 +198,12 @@ xdb > cdbR ? (
 );
 gr = min(max(cdbR - thr, 0)*slope, 60);
 memR += memc*(min(gr/20, 1) - memR);
-tgt = gr + sagdb;
+tgt = gr + sagdb + 6*sagd*sin(sph + sp*1.5708);
 ph > 0 ? (
   acc = wR*wR*(tgt - syR) - 2*zeta*wR*svR; svR += acc/srate; syR += svR/srate;
-  geR = max(syR, -6);
-) : ( syR = tgt; svR = 0; geR = tgt; );
+  g2 = max(syR, -6);
+) : ( syR = tgt; svR = 0; g2 = tgt; );
+gsmR += gk*(g2 - gsmR); geR = gsmR;
 vR = sat(xR*10^((makeup - geR)/20));
 pR = vR;
 
@@ -200,7 +213,7 @@ gmax = max(geL, geR);
 sg > 0 ? (
   ov = max(abs(vL), abs(vR));
   oenv += (ov - oenv)*(ov > oenv ? oa : orl);
-  dz = 0.3*sagd*oenv;
+  dz = 0.6*sagd*oenv;
   vL = sign(vL)*max(abs(vL) - dz, 0);
   vR = sign(vR)*max(abs(vR) - dz, 0);
 );
@@ -221,5 +234,5 @@ need = pk/ceilv;
 lenv += (need - lenv)*(need > lenv ? la : lrl);
 lim = lenv > 1 ? 1/lenv : 1;
 
-spl0 = og*(wet*oL*lim + (1 - wet)*xL);
-spl1 = og*(wet*oR*lim + (1 - wet)*xR);
+spl0 = og*(wet*oL*lim + (1 - wet)*dryL);
+spl1 = og*(wet*oR*lim + (1 - wet)*dryR);

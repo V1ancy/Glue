@@ -25,7 +25,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout GlueProcessor::createLayout(
     juce::NormalisableRange<float> pct (0.0f, 100.0f, 0.1f);
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> v;
     v.push_back (std::make_unique<P> (ID { "glue", 1 }, "Glue", pct, 50.0f));
-    v.push_back (std::make_unique<P> (ID { "grit", 1 }, "Grit", pct, 50.0f));
+    v.push_back (std::make_unique<P> (ID { "grit", 1 }, "Grit", pct, 0.0f));
     v.push_back (std::make_unique<P> (ID { "mood", 1 }, "Mood", pct, 50.0f));
     v.push_back (std::make_unique<P> (ID { "tone", 1 }, "Tone", pct, 50.0f));
     v.push_back (std::make_unique<P> (ID { "mix", 1 }, "Mix", pct, 100.0f));

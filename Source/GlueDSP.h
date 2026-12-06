@@ -17,7 +17,7 @@ class GlueDSP
 public:
     struct Params
     {
-        float glue = 50, grit = 50, mood = 50, tone = 50, mix = 100, outDb = 0;
+        float glue = 50, grit = 0, mood = 50, tone = 50, mix = 100, outDb = 0;
         float physics = 30, sag = 0, spread = 70;
     };
 
@@ -35,6 +35,7 @@ public:
             cdb[c] = -120; mem[c] = 0; sy[c] = 0; sv[c] = 0; p[c] = 0;
             dx[c] = 0; dy[c] = 0; lp[c] = 0; pwI[c] = 0;
         }
+        gsm[0] = gsm[1] = 0; sph = 0;
         senv = -60; slong = -60; oenv = 0; genv = -120; lenv = 0; lrms = 0;
         grMeter = 0;
     }
@@ -45,10 +46,11 @@ public:
         static const double QF[14] = { -31.483, 0.658, 2.018, 36.168, 0.061, 0.316, 3.019, 0.293, 1.208, 0.023, 11.473, 0.53, 2121.074, 1.536 };
         static const double QB[14] = { -12.63, 0.979, 5.657, 55.117, 2.171, 1.504, 4.9, 0.454, 11.043, 0.009, 7.999, 5.355, 2259.905, 39.953 };
         // compensation de volume (dB) : mood {0,25,50,75,100} x glue {0,25,50,75,100}
-        static const double CT[5][5] = { { 2.4, 6.6, 17.7, 19.2, 30.0 }, { 2.2, 6.3, 22.6, 17.7, 30.0 },
-                                         { 3.0, 7.0, 11.1, 18.4, 27.0 }, { 1.8, 0.5, 1.1, 5.5, 10.6 },
-                                         { 1.8, -0.8, 5.1, 8.0, 10.2 } };
+        static const double CT[5][5] = { { 2.4, 6.9, 19.3, 19.2, 30.0 }, { 2.2, 6.3, 26.0, 20.0, 30.0 },
+                                         { 3.0, 7.2, 12.7, 22.7, 30.0 }, { 1.8, 0.4, -1.3, 2.1, 6.6 },
+                                         { 1.8, -0.8, 5.6, 7.9, 10.1 } };
 
+        const double PI = 3.14159265358979323846;
         const double glue = prm.glue, mood = prm.mood;
         const double c = std::max (0.0, 1 - mood / 50);
         const double m = std::max (0.0, (mood - 50) / 50);
@@ -65,10 +67,10 @@ public:
         const double slG = L (1) + (1.2 - L (1)) * hi;
         const double attG = G (2), relG = G (3) * (1 + hi);
         const double satG = L (4) * (1 - hi) + 0.5 * hi, memG = L (5) * (1 - hi) + 0.5 * hi, memsG = G (6);
-        const double ripG = std::clamp (L (7) * 2 * k, 0.0, 0.9) * gf;
+        const double ripG = std::min (L (7) * gf * (1 + 0.3 * k), 0.6);   // propre au mode, Grit en ajoute
         const double drG = (1 + (G (8) - 1) * gf) * std::pow (2.0, 1.5 * std::max (g, 0.0));
-        const double biasG = std::min (std::max (L (9), 0.03) * 4 * k, 0.6) * gf;
-        const double bitsG = 16 - (16 - (L (10) - 6 * (k - 0.5))) * gf;
+        const double biasG = std::min (std::max (L (9), 0.03) * 2, 0.6) * gf;   // asymétrie propre au mode
+        const double bitsG = 16 - (16 - L (10)) * gf;                          // Grit n'ajoute plus de bruit
         const double crG = L (11) * gf * (1 + 0.5 * hi);
         const double lpG = G (12), mkG = L (13) * gf;
 
@@ -109,6 +111,16 @@ public:
         dts = 1.0 * c;
         tauC = 0.25 * c;   // release exponentiel en Clean
 
+        // Grit (pré) : saturation avant le compresseur ; douce et symétrique en Clean, asymétrique en Found/Bad
+        kg = k;
+        gdrv = 1 + 6 * std::pow (k, 1.5);
+        const double gasym0 = 0.25 * k * (1 - c);
+        gasym = gasym0;
+        gtb = std::tanh (gasym);
+        gnrm = gdrv * (1 - gtb * gtb);
+        gk = c > 0 ? 1 - std::exp (-1 / (3.0 * c * 1e-3 * sr)) : 1.0;   // lissage du gain en Clean
+        sinc = 2 * PI * 6.5 / sr;
+
         // compensation bilinéaire
         {
             const double mi = std::min (mood / 25, 3.999), gi = std::min (glue / 25, 3.999);
@@ -116,10 +128,9 @@ public:
             const double fm = mi - i, fg = gi - j;
             const double a = CT[i][j] + (CT[i][j + 1] - CT[i][j]) * fg;
             const double b = CT[i + 1][j] + (CT[i + 1][j + 1] - CT[i + 1][j]) * fg;
-            wg = std::pow (10.0, (a + (b - a) * fm) / 20);
+            wg = std::pow (10.0, (a + (b - a) * fm + sg * (5.5 + 5.5 * (1 - std::abs (mood - 50) / 50))) / 20);
         }
 
-        const double PI = 3.14159265358979323846;
         memc = 1 - std::exp (-1 / (mems * sr));
         lc = 1 - std::exp (-2 * PI * lpf / sr);
         tb = std::tanh (bias);
@@ -152,7 +163,11 @@ public:
 
     inline void processSample (float& l, float& r)
     {
-        const double x[2] = { l, r };
+        double x[2] = { l, r };
+        const double dry[2] = { l, r };
+        if (kg > 0)
+            for (int c = 0; c < 2; ++c)
+                x[c] = (std::tanh (gdrv * x[c] + gasym) - gtb) / gnrm;
         double idbc[2], odbc[2], v[2], ge[2];
         const double off = dts > 0 ? 3.0 : 0.0;
         for (int c = 0; c < 2; ++c)
@@ -167,8 +182,10 @@ public:
         const double sidb = std::max (idb, -60.0);
         senv += (sidb - senv) * (sidb > senv ? sa : srl);
         slong += slc * (sidb - slong);
-        const double sagd = sg * std::clamp ((senv - slong) / 12 + 0.3, 0.0, 1.0);
-        const double sagdb = -20 * std::log10 (1 - 0.6 * sagd);
+        const double sagd = sg * std::clamp ((senv - slong) / 6, 0.0, 1.0);   // seulement quand on joue plus fort
+        const double sagdb = -20 * std::log10 (1 - 0.85 * sagd);
+        sph += sinc;
+        if (sph > 2 * 3.14159265358979323846) sph -= 2 * 3.14159265358979323846;
 
         // enveloppe pour le maintien dans le silence
         genv += (idb - genv) * (idb > genv ? ga : grl);
@@ -191,7 +208,8 @@ public:
             }
             const double gr = std::min (std::max (cdb[c] - thr, 0.0) * slope, 60.0);
             mem[c] += memc * (std::min (gr / 20, 1.0) - mem[c]);
-            const double tgt = gr + sagdb;
+            const double fl = 6.0 * sagd * std::sin (sph + c * sp * 1.5708);   // vacillement ~6,5 Hz
+            const double tgt = gr + sagdb + fl;
             double g2;
             if (ph > 0)
             {
@@ -204,7 +222,8 @@ public:
             {
                 sy[c] = tgt; sv[c] = 0; g2 = tgt;
             }
-            ge[c] = g2;
+            gsm[c] += gk * (g2 - gsm[c]);   // lissage du gain (Clean)
+            ge[c] = gsm[c];
             const double gain = std::pow (10.0, (makeup - ge[c]) / 20);
             const double xx = std::clamp (drive * x[c] * gain + bias, -20.0, 20.0);
             v[c] = (std::tanh (xx) - tb) / (drive * nrm);
@@ -216,7 +235,7 @@ public:
         {
             const double ov = std::max (std::abs (v[0]), std::abs (v[1]));
             oenv += (ov - oenv) * (ov > oenv ? oa : orl);
-            const double dz = 0.3 * sagd * oenv;
+            const double dz = 0.6 * sagd * oenv;
             for (int c = 0; c < 2; ++c)
                 v[c] = std::copysign (std::max (std::abs (v[c]) - dz, 0.0), v[c]);
         }
@@ -240,8 +259,8 @@ public:
         lenv += (need - lenv) * (need > lenv ? la : lrl);
         const double lg = lenv > 1 ? 1 / lenv : 1.0;
 
-        l = (float) (og * (wet * o[0] * lg + (1 - wet) * x[0]));
-        r = (float) (og * (wet * o[1] * lg + (1 - wet) * x[1]));
+        l = (float) (og * (wet * o[0] * lg + (1 - wet) * dry[0]));
+        r = (float) (og * (wet * o[1] * lg + (1 - wet) * dry[1]));
         grMeter = std::max (gmax, 0.0);
     }
 
@@ -250,16 +269,18 @@ public:
 private:
     double sr = 44100;
     Params current;
-    static constexpr double hthr = -62.0;
+    static constexpr double hthr = -55.0;
 
     double thr = -30, slope = 1, satk = 0, memk = 0, rip = 0, drive = 1, bias = 0, bits = 16, crush = 0;
     double makeup = 0, hiE = 0, ph = 0.3, sg = 0, sp = 0.7, zeta = 1, crest = 18, dts = 0, tauC = 0, wg = 1;
     double memc = 0, lc = 1, tb = 0, nrm = 1, sa = 0, srl = 0, slc = 0, oa = 0, orl = 0, ga = 0, grl = 0;
     double la = 0, lrl = 0, lrm = 0, dk = 1, wet = 1, og = 1;
     double att[2] {}, rl[2] {}, w[2] {};
+    double kg = 0, gdrv = 1, gasym = 0, gtb = 0, gnrm = 1, gk = 1, sinc = 0;
 
     double cdb[2] { -120, -120 }, mem[2] {}, sy[2] {}, sv[2] {}, p[2] {};
     double dx[2] {}, dy[2] {}, lp[2] {}, pwI[2] {};
+    double gsm[2] {}, sph = 0;
     double senv = -60, slong = -60, oenv = 0, genv = -120, lenv = 0, lrms = 0;
     double grMeter = 0;
 };

@@ -21,8 +21,8 @@ m.install("Glue", au=True, jsfx="Glue.jsfx",
 
 m.h1("3. L'interface")
 m.image(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.png"), 1280, 560)
-m.sm("Trois réglages de Mood : Found, intermédiaire et Bad Mood. L'aspect de l'interface suit le Mood.")
-m.p("Chaque potard porte son nom et, dessous, ce qu'il fait : GLUE (squash), GRIT (grain), MOOD (clean &gt; bad), SAG "
+m.sm("Trois réglages de Mood : Clean, Found et Bad Mood. L'aspect de l'interface suit le Mood.")
+m.p("Chaque potard porte son nom et, dessous, ce qu'il fait : GLUE (squash), GRIT (pre drive), MOOD (clean &gt; bad), SAG "
     "(collapse), TONE (darkness), PHYSICS (spring), MIX (blend), OUTPUT (level) et le petit SPREAD (L / R). La LED "
     "s'allume avec la réduction de gain. L'apparence de la façade change avec le Mood.")
 
@@ -40,18 +40,20 @@ m.p("En Clean, Glue joue le rôle du réglage Dynamics de la pédale Clean : 1:1
     "queues.")
 
 m.h1("5. Les réglages")
-m.p("<b>Glue</b> règle le tassement. En Found et en Bad Mood, Glue et Grit à 50 correspondent aux réglages mesurés sur les "
-    "pédales. Au-dessus de 50, le pompage devient plus profond et la compression dépasse l'infini vers 100, comme Pop "
+m.p("<b>Glue</b> règle le tassement. En Found et en Bad Mood, Glue à 50 (avec Grit à 0) correspond aux réglages mesurés sur "
+    "les pédales ; en dessous, la saturation et la résolution propres au mode arrivent progressivement. Au-dessus de 50, le pompage devient plus profond et la compression dépasse l'infini vers 100, comme Pop "
     "d'Airwindows : les crêtes passent sous le niveau des sons faibles.")
-m.p("<b>Grit</b> règle le grain : ondulation du détecteur, asymétrie et résolution. Sous 50, le grain, le crush et la "
-    "saturation arrivent progressivement ; au-delà, le plugin extrapole.")
+m.p("<b>Grit</b> est une saturation placée avant le compresseur : ce qu'elle ajoute est ensuite tassé et pompe avec le "
+    "reste, sans ajouter de souffle. En Clean, c'est une saturation douce et symétrique ; en Found et en Bad Mood, elle "
+    "devient asymétrique et plus rugueuse, et rend le détecteur un peu plus nerveux. À 0 (par défaut), elle est coupée.")
 m.p("<b>Tone</b> règle le filtre passe-bas de sortie. En Found et Bad Mood, sa position centrale (environ 2 à 2,5 kHz) "
     "reproduit l'assombrissement mesuré sur les pédales ; en Clean, elle laisse passer tout le spectre ; vers 0, le son se ferme jusqu'à environ 800 Hz ; vers 100, il s'ouvre "
     "jusqu'à 18 kHz.")
 m.p("<b>Physics</b> (repris de la pédale Clean) place un ressort sur l'enveloppe. À 0, le gain suit exactement sa cible ; "
     "plus haut, il la dépasse et oscille, jusqu'à un tremblement nerveux à 100.")
-m.p("<b>Sag</b> fait s'effondrer le son quand on joue plus fort que la moyenne des dernières secondes, comme un tube saturé, "
-    "et fait crachoter les fins de notes.")
+m.p("<b>Sag</b> fait s'effondrer le son quand on joue plus fort que la moyenne des dernières secondes, comme un tube saturé : "
+    "les passages forts plongent sous les passages doux, le gain vacille vers 6,5 Hz et les fins de notes crachotent. Le "
+    "niveau moyen est compensé, pour qu'on entende l'effondrement plutôt qu'une simple baisse de volume.")
 m.p("<b>Spread</b> donne à chaque côté son propre détecteur, avec une attaque, un release et un ressort légèrement "
     "décalés : la gauche et la droite pompent un peu différemment, et l'image s'élargit. À 0, les deux côtés pompent "
     "ensemble.")
@@ -66,7 +68,7 @@ m.h1("6. Valeurs par défaut")
 m.table([
     ["Réglage", "Plage", "Défaut"],
     ["Glue", "0 à 100", "50"],
-    ["Grit", "0 à 100", "50"],
+    ["Grit", "0 à 100", "0"],
     ["Mood", "0 (Clean) à 100 (Bad Mood)", "50 (Found)"],
     ["Tone", "0 à 100", "50"],
     ["Physics", "0 à 100", "30"],
@@ -78,7 +80,7 @@ m.table([
 
 m.h1("7. Méthodes de travail")
 m.h2("Batterie écrasée")
-m.p("Mood vers Found ou au-delà, Glue entre 60 et 80, Grit à 50. Dosez ensuite avec Mix entre 30 et 60 % pour garder les "
+m.p("Mood vers Found ou au-delà, Glue entre 60 et 80, Grit entre 30 et 50. Dosez ensuite avec Mix entre 30 et 60 % pour garder les "
     "attaques du signal sec sous le pompage.")
 m.h2("Bus qui respire")
 m.p("Mood vers 25, Glue autour de 40, Physics à 0 ou 10 pour un pompage régulier. Spread vers 70 pour élargir légèrement "
