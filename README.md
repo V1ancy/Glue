@@ -6,6 +6,10 @@ Le réglage Mood va de Clean (0) à Bad Mood (100), en passant par Found (50, la
 
 ![Interface : Found, intermédiaire, Bad Mood](docs/ui.png)
 
+## Télécharger
+
+Dernière version vérifiée (liens fixes) : [Glue Windows](https://github.com/V1ancy/Glue/releases/latest/download/Glue-Windows.zip), [Glue Mac](https://github.com/V1ancy/Glue/releases/latest/download/Glue-Mac.zip), [manuel](https://github.com/V1ancy/Glue/releases/latest/download/Glue_Manuel.pdf).
+
 ## Installation
 
 Le VST3 (et l'AU sur macOS) est compilé automatiquement par GitHub Actions à chaque push : onglet Actions, dernier build, puis télécharger le zip de ta plateforme dans les artefacts. Avec un tag `v*`, les zips sont aussi publiés dans les Releases. Copier `Glue.vst3` dans `C:\Program Files\Common Files\VST3` (Windows) ou `~/Library/Audio/Plug-Ins/VST3` (macOS). Sur macOS, le plugin n'est pas signé : il peut falloir lancer `xattr -dr com.apple.quarantine "Glue.vst3"`.
